@@ -14,7 +14,7 @@ async function fixture(builds = true, failure = "") {
   const directory = await realpath(await mkdtemp(join(tmpdir(), "desktop-dev-extension-")))
   directories.push(directory)
   const root = join(directory, "extension")
-  const output = join(directory, "desktop/out/renderer")
+  const output = join(directory, "desktop-electron/out/renderer")
   await Promise.all([
     Bun.write(
       join(root, "desktop-extension.json"),

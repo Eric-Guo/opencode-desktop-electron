@@ -3,7 +3,7 @@ import { layerPosix, layerWin32 } from "@effect/platform-node/NodePath"
 import { Effect } from "effect"
 import { DesktopPaths } from "./paths"
 
-test.each(["/workspace/packages/desktop", "/Applications/SigmaAgents.app/Contents/Resources/app.asar"])(
+test.each(["/workspace/packages/desktop-electron", "/Applications/SigmaAgents.app/Contents/Resources/app.asar"])(
   "resolves desktop assets from the application root %s",
   async (root) => {
     expect(await Effect.runPromise(DesktopPaths.resolve(root).pipe(Effect.provide(layerPosix)))).toEqual({

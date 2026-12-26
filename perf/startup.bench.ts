@@ -60,8 +60,8 @@ export default bench({
     // Right after an install the driver and Chromium have compiled none of the app's shaders: every launch starts
     // with empty GPU shader caches.
     install: app("opencode", { gpuCache: "cold" }),
-    // A contributor's `bun dev:desktop` in each variant's checkout, isolated under the launch's home.
-    dev: command("bun dev:desktop", {
+    // A contributor's `bun dev:desktop-electron` in each variant's checkout, isolated under the launch's home.
+    dev: command("bun dev:desktop-electron", {
       unset: ["OPENCODE_*", "OTEL_*", "SENTRY_*"],
       env: {
         OPENCODE_CONFIG_DIR: "{home}/config",
@@ -112,7 +112,7 @@ export default bench({
       targets: ["install"],
       launch: { until: composer, milestones: packaged },
     },
-    // `bun dev:desktop` with Vite's caches and the built output deleted.
+    // `bun dev:desktop-electron` with Vite's caches and the built output deleted.
     "dev start to Home": {
       primary: "launch.ready",
       targets: ["dev"],

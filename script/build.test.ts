@@ -16,10 +16,10 @@ async function fixture(failure = false) {
 
   await Promise.all([
     ...["build", "build-extension", "extension", "utils", "copy-icons", "copy-metainfo", "verify-bundles"].map((name) =>
-      Bun.write(join(directory, "desktop/script", `${name}.ts`), Bun.file(new URL(`./${name}.ts`, import.meta.url))),
+      Bun.write(join(directory, "desktop-electron/script", `${name}.ts`), Bun.file(new URL(`./${name}.ts`, import.meta.url))),
     ),
     Bun.write(
-      join(directory, "desktop/package.json"),
+      join(directory, "desktop-electron/package.json"),
       JSON.stringify({
         type: "module",
         scripts: { build: pkg.scripts.build },
@@ -27,17 +27,17 @@ async function fixture(failure = false) {
       }),
     ),
     Bun.write(
-      join(directory, "desktop/src/main/service/cli-version.ts"),
+      join(directory, "desktop-electron/src/main/service/cli-version.ts"),
       Bun.file(new URL("../src/main/service/cli-version.ts", import.meta.url)),
     ),
-    Bun.write(join(directory, "desktop/icons/prod/icon.txt"), "icon fixture"),
-    Bun.write(join(directory, "desktop/resources/fixture.txt"), "resources"),
-    Bun.write(join(directory, "desktop/index.html"), '<!doctype html><script type="module" src="./entry.ts"></script>'),
-    Bun.write(join(directory, "desktop/entry.ts"), 'document.title = "host fixture"'),
-    Bun.write(join(directory, "desktop/main.ts"), "export {}"),
-    Bun.write(join(directory, "desktop/preload.ts"), "export {}"),
+    Bun.write(join(directory, "desktop-electron/icons/prod/icon.txt"), "icon fixture"),
+    Bun.write(join(directory, "desktop-electron/resources/fixture.txt"), "resources"),
+    Bun.write(join(directory, "desktop-electron/index.html"), '<!doctype html><script type="module" src="./entry.ts"></script>'),
+    Bun.write(join(directory, "desktop-electron/entry.ts"), 'document.title = "host fixture"'),
+    Bun.write(join(directory, "desktop-electron/main.ts"), "export {}"),
+    Bun.write(join(directory, "desktop-electron/preload.ts"), "export {}"),
     Bun.write(
-      join(directory, "desktop/electron.vite.config.ts"),
+      join(directory, "desktop-electron/electron.vite.config.ts"),
       `import { desktopExtension } from "./script/extension"
 export default {
   main: { build: { rolldownOptions: { input: "main.ts" } } },
@@ -54,9 +54,9 @@ export default {
       join(directory, "extension/desktop-extension.json"),
       JSON.stringify({
         apiVersion: 1,
-        main: "../desktop/entry.ts",
-        renderer: "../desktop/entry.ts",
-        preload: "../desktop/entry.ts",
+        main: "../desktop-electron/entry.ts",
+        renderer: "../desktop-electron/entry.ts",
+        preload: "../desktop-electron/entry.ts",
         preloads: {},
         builds: { "../agents": "build:shared" },
         assets: { "sigma-agents": "../agents/dist-shared/sigma-agents", assets: "../agents/dist-shared/assets" },
@@ -78,7 +78,7 @@ await Bun.write("dist-shared/assets/shared.txt", process.env.RUST_TARGET ?? "mis
 
   await symlink(
     await realpath(new URL("../node_modules", import.meta.url)),
-    join(directory, "desktop/node_modules"),
+    join(directory, "desktop-electron/node_modules"),
     process.platform === "win32" ? "junction" : "dir",
   )
 
@@ -87,7 +87,7 @@ await Bun.write("dist-shared/assets/shared.txt", process.env.RUST_TARGET ?? "mis
 
 async function build(directory: string, extension: string | undefined = "../extension") {
   const child = Bun.spawn([process.execPath, "run", "build"], {
-    cwd: join(directory, "desktop"),
+    cwd: join(directory, "desktop-electron"),
     env: {
       ...process.env,
       OPENCODE_CHANNEL: "prod",
@@ -117,7 +117,7 @@ test("desktop build selects an adjacent desktop-tab checkout by default", async 
 
   const result = await build(directory, undefined)
   expect(result.code, result.log).toBe(0)
-  expect(await Bun.file(join(directory, "desktop/out/renderer/sigma-agents/agent.html")).text()).toBe("first build")
+  expect(await Bun.file(join(directory, "desktop-electron/out/renderer/sigma-agents/agent.html")).text()).toBe("first build")
   expect(await Bun.file(join(directory, "steps")).text()).toBe("shared\n")
 }, 30000)
 
@@ -128,8 +128,8 @@ test("desktop build prepares missing shared assets and rebuilds them once on eve
     await Bun.write(join(directory, "agents/source.txt"), source)
     const result = await build(directory)
     expect(result.code, result.log).toBe(0)
-    expect(await Bun.file(join(directory, "desktop/out/renderer/sigma-agents/agent.html")).text()).toBe(source)
-    expect(await Bun.file(join(directory, "desktop/out/renderer/assets/shared.txt")).text()).toBe(
+    expect(await Bun.file(join(directory, "desktop-electron/out/renderer/sigma-agents/agent.html")).text()).toBe(source)
+    expect(await Bun.file(join(directory, "desktop-electron/out/renderer/assets/shared.txt")).text()).toBe(
       "x86_64-pc-windows-msvc",
     )
   }
@@ -143,7 +143,7 @@ test.each(["", "none"])(
     const directory = await fixture()
     const result = await build(directory, extension)
     expect(result.code, result.log).toBe(0)
-    expect(await Bun.file(join(directory, "desktop/out/renderer/index.html")).exists()).toBe(true)
+    expect(await Bun.file(join(directory, "desktop-electron/out/renderer/index.html")).exists()).toBe(true)
     expect(await Bun.file(join(directory, "steps")).exists()).toBe(false)
   },
   30000,
@@ -151,9 +151,9 @@ test.each(["", "none"])(
 
 test("failed shared build stops the desktop build before it replaces existing output", async () => {
   const directory = await fixture(true)
-  await Bun.write(join(directory, "desktop/out/renderer/index.html"), "previous build")
+  await Bun.write(join(directory, "desktop-electron/out/renderer/index.html"), "previous build")
   const result = await build(directory)
   expect(result.code).not.toBe(0)
   expect(result.log).toContain("Desktop extension build failed: ../agents (23)")
-  expect(await Bun.file(join(directory, "desktop/out/renderer/index.html")).text()).toBe("previous build")
+  expect(await Bun.file(join(directory, "desktop-electron/out/renderer/index.html")).text()).toBe("previous build")
 })
