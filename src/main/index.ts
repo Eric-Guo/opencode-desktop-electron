@@ -30,6 +30,11 @@ const { registerRendererScheme } = await import("./windows/scheme")
 // finished, and the first window should be on screen before the rest of the main process — a few
 // hundred milliseconds of module evaluation and layers — loads. Configuration and the scheme must
 // precede ready; the window is created the moment ready fires; everything else is imported after.
+// Keep the first-login candidate local while configureApplication scrubs THAPE_*.
+let bearer =
+  app.isPackaged && import.meta.env.OPENCODE_SIGMA_MANAGED && process.platform === "darwin"
+    ? process.env.THAPE_SSO_BEARER_API_KEY
+    : undefined
 configureApplication()
 
 if (acquireApplicationLock()) {
@@ -47,7 +52,9 @@ if (acquireApplicationLock()) {
 
       const root = process.env.SIGMA_LITE_ROOT
 
-      const ready = await prepareManaged(root).catch(async (error) => {
+      const startup = prepareManaged(root, bearer)
+      bearer = undefined
+      const ready = await startup.catch(async (error) => {
         try {
           await startupFailed(root, error instanceof Error ? error : undefined)
         } finally {

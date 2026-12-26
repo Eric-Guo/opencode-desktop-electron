@@ -4,6 +4,8 @@ import path from "node:path"
 // Enrollment runs before desktop logging starts. Only fixed events and HTTP
 // status codes may reach disk, never exceptions, identities or response bodies.
 type Event =
+  | "environment-found"
+  | "environment-missing"
   | "begin"
   | "sso"
   | "employee"

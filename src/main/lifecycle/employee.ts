@@ -17,6 +17,7 @@ import {
 import { DesktopAuthError, desktopEmployee } from "@opencode/thape/sso"
 import { Option, Schema } from "effect"
 import { APP_ID } from "../constants"
+import { environmentBearer } from "./environment-bearer"
 import { signInLog } from "./sign-in-log"
 import {
   bindEmployee,
@@ -133,7 +134,7 @@ export async function startupFailed(root: string, error?: Error) {
 }
 
 // Run before registering the storage snapshot handler or restoring any window.
-export async function prepareManaged(root: string) {
+export async function prepareManaged(root: string, inherited?: string) {
   setNativeTranslations(desktopStartupBundle(app.getPreferredSystemLanguages()))
   const desktop = app.isPackaged ? path.dirname(root) : app.getPath("userData")
 
@@ -182,10 +183,31 @@ export async function prepareManaged(root: string) {
           throw error
         })
     } else if (!current) {
-      const login = await signIn(root, adapter)
+      const first = () =>
+        !existsSync(path.join(root, "legacy-closed")) &&
+        !existsSync(legacyBearer(desktop)) &&
+        !enrollment(root, adapter)
+      const automatic =
+        app.isPackaged && process.platform === "darwin" && !existsSync(path.join(root, "owner")) && first()
+      const token = automatic ? await environmentBearer(inherited) : undefined
 
-      if (!login) return false
-      dismiss = login
+      if (automatic) signInLog(root, token ? "environment-found" : "environment-missing")
+      const enrolled =
+        token && /^[!-~]{1,8192}$/.test(token)
+          ? await saveEnrollment(root, adapter, () => verifyEmployee(root, adapter, token), first)
+              .then(() => true)
+              .catch((error) => {
+                if (error instanceof DesktopAuthError && error.reason === "rejected") return false
+                throw error
+              })
+          : false
+
+      if (!enrolled) {
+        const login = await signIn(root, adapter)
+
+        if (!login) return false
+        dismiss = login
+      }
     }
   } catch (error) {
     if (error instanceof CredentialStoreError && !app.isPackaged) {
@@ -315,12 +337,26 @@ export async function enroll(root: string, adapter: string, input: unknown, curr
   if (account.status !== "open" || Option.isNone(credentials)) throw new Error("MANAGED_SIGN_IN_FAILED")
 
   // Never return network errors, Keychain diagnostics or schema input to the dialog.
+  return saveEnrollment(root, adapter, () => signInEmployee(root, adapter, credentials.value), current).catch(
+    (error) => {
+      const key = authenticationMessage(error instanceof Error ? error : undefined)
+      throw new Error("MANAGED_SIGN_IN_FAILED " + key)
+    },
+  )
+}
+
+async function saveEnrollment(
+  root: string,
+  adapter: string,
+  authenticate: () => Promise<string>,
+  current: () => boolean,
+) {
   signInLog(root, "begin")
 
   const pending = replaceEnrollment(
     root,
     adapter,
-    () => signInEmployee(root, adapter, credentials.value),
+    authenticate,
     () => account.status === "signing" && current(),
     () => {
       signInLog(root, "publish")
@@ -348,8 +384,7 @@ export async function enroll(root: string, adapter: string, input: unknown, curr
     })
     .catch((error) => {
       signInLog(root, "failed")
-      const key = authenticationMessage(error instanceof Error ? error : undefined)
-      throw new Error("MANAGED_SIGN_IN_FAILED " + key)
+      throw error
     })
 }
 
@@ -378,7 +413,10 @@ async function signInEmployee(root: string, adapter: string, user: { username: s
   )
 
   if (Option.isNone(data)) throw new DesktopAuthError("invalid")
-  const token = data.value.jwt_token.trim()
+  return verifyEmployee(root, adapter, data.value.jwt_token.trim())
+}
+
+async function verifyEmployee(root: string, adapter: string, token: string) {
   signInLog(root, "employee")
 
   const employee = await desktopEmployee(token, async (url, init) => {
