@@ -136,7 +136,7 @@ export async function startupFailed(root: string, error?: Error) {
 // Run before registering the storage snapshot handler or restoring any window.
 export async function prepareManaged(root: string, inherited?: string) {
   setNativeTranslations(desktopStartupBundle(app.getPreferredSystemLanguages()))
-  const lite = app.isPackaged && process.platform === "darwin" && process.argv.includes("--sigma-lite-enroll")
+  const lite = app.isPackaged && process.argv.includes("--sigma-lite-enroll")
   const desktop = app.isPackaged ? path.dirname(root) : app.getPath("userData")
 
   if (!import.meta.env.OPENCODE_DESKTOP_EXTENSION) throw new Error("Missing desktop extension")
@@ -188,8 +188,7 @@ export async function prepareManaged(root: string, inherited?: string) {
         !existsSync(path.join(root, "legacy-closed")) &&
         !existsSync(legacyBearer(desktop)) &&
         !enrollment(root, adapter)
-      const automatic =
-        app.isPackaged && process.platform === "darwin" && !existsSync(path.join(root, "owner")) && first()
+      const automatic = app.isPackaged && !existsSync(path.join(root, "owner")) && first()
       const token = automatic ? await environmentBearer(inherited) : undefined
 
       if (automatic) signInLog(root, token ? "environment-found" : "environment-missing")

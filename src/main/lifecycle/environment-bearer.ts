@@ -6,6 +6,7 @@ import { getUserShell } from "../service/shell-env"
 // importing the login environment into the managed desktop or its shell cache.
 export async function environmentBearer(inherited?: string) {
   if (inherited?.trim()) return inherited.trim()
+  if (process.platform !== "darwin") return
 
   const result = await promisify(execFile)(
     getUserShell(),

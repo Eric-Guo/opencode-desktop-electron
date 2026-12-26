@@ -31,10 +31,7 @@ const { registerRendererScheme } = await import("./windows/scheme")
 // hundred milliseconds of module evaluation and layers — loads. Configuration and the scheme must
 // precede ready; the window is created the moment ready fires; everything else is imported after.
 // Keep the first-login candidate local while configureApplication scrubs THAPE_*.
-let bearer =
-  app.isPackaged && import.meta.env.OPENCODE_SIGMA_MANAGED && process.platform === "darwin"
-    ? process.env.THAPE_SSO_BEARER_API_KEY
-    : undefined
+let bearer = app.isPackaged && import.meta.env.OPENCODE_SIGMA_MANAGED ? process.env.THAPE_SSO_BEARER_API_KEY : undefined
 configureApplication()
 
 if (acquireApplicationLock()) {
