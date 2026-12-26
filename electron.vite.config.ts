@@ -153,7 +153,7 @@ export async function createDesktopConfig({ command, mode }: ConfigEnv, root = p
         },
         // Additional entries need automatic splitting; one initial chunk would pull every agent into desktop startup.
         plugins: [pickerPlugin(), appPlugin, !renderer && initialChunk, extension?.assetsPlugin],
-        publicDir: "../../../app/public",
+        publicDir: "../../../thape-web/app/public",
         root: "src/renderer",
         build: {
           minify: command === "build",

@@ -1,5 +1,5 @@
 // `opencode://console/authorized?window=<id>` brings back the window that started a Console sign-in. Main handles it
-// itself; every other `opencode://` link goes to the app (`packages/app/src/shell/deep-links/machine.ts`).
+// itself; every other `opencode://` link goes to the app (`packages/thape-web/app/src/shell/deep-links/machine.ts`).
 
 export function consoleReturnWindow(value: string) {
   const url = parseDeepLink(value)
