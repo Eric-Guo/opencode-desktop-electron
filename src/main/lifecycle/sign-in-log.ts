@@ -15,6 +15,7 @@ type Event =
   | "legacy-mismatch"
   | "legacy-expired"
   | "legacy-service-active"
+  | "isolated-history"
   | "shared-history"
   | "service-staging"
   | "service-starting"

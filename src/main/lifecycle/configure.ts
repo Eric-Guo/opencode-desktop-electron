@@ -7,6 +7,7 @@ import { app } from "electron"
 import { sigmaVersion } from "../../shared/sigma.mjs"
 import { debugBuild, memoryLogInterval } from "@opencode/gui-plugins/debug/options"
 import { APP_ID, APP_NAME, APP_USER_MODEL_ID, CHANNEL } from "../constants"
+import { accountDesktop } from "../service/account-profile"
 import { debuggingSwitches } from "../diagnostics/options"
 import { applySmoothScrolling } from "../native/smooth-scrolling"
 
@@ -18,7 +19,10 @@ const jsCallStackFeature = "DocumentPolicyIncludeJSCallStacksInCrashReports"
 // take effect before ready, the single-instance lock is scoped to userData, and the early window
 // needs userData to find the persisted window list and state.
 export function configureApplication() {
-  if (app.isPackaged && import.meta.env.OPENCODE_SIGMA_MANAGED) {
+  const base = path.join(app.getPath("appData"), APP_ID)
+  const managed = app.isPackaged && import.meta.env.OPENCODE_SIGMA_MANAGED
+  const desktop = managed ? accountDesktop(base) : base
+  if (managed) {
     if (testOnboarding || CHANNEL !== "dev" || !import.meta.env.OPENCODE_DESKTOP_EXTENSION)
       throw new Error("Invalid SigmaAgents desktop build")
 
@@ -32,7 +36,7 @@ export function configureApplication() {
     delete process.env.OPENCODE_DESKTOP_USER_DATA
     delete process.env.OPENCODE_CONFIG_DIR
     delete process.env.OPENCODE_DB
-    process.env.SIGMA_LITE_ROOT = path.join(app.getPath("appData"), APP_ID, "managed")
+    process.env.SIGMA_LITE_ROOT = path.join(desktop, "managed")
   }
 
   try {
@@ -76,10 +80,9 @@ export function configureApplication() {
 
   const testRoot = createTestRoot()
   const customUserData = debugBuild(build) && !testRoot ? process.env.OPENCODE_DESKTOP_USER_DATA : undefined
-  app.setPath(
-    "userData",
-    customUserData ?? (testRoot ? path.join(testRoot, "desktop") : path.join(app.getPath("appData"), APP_ID)),
-  )
+  app.setPath("userData", customUserData ?? (testRoot ? path.join(testRoot, "desktop") : desktop))
+
+  if (desktop !== base) app.setPath("sessionData", desktop)
 
   if (customUserData) {
     app.setPath("sessionData", path.join(customUserData, "session"))

@@ -1,6 +1,16 @@
 import { execFile } from "node:child_process"
-import { createHash } from "node:crypto"
-import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { createHash, randomUUID } from "node:crypto"
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs"
 import { Agent, createServer, request } from "node:http"
 import { connect, type Socket } from "node:net"
 import { homedir } from "node:os"
@@ -22,6 +32,7 @@ import { spawnServiceContender } from "../../../../client/src/service-contender"
 import { ownerAlive } from "../../../../client/src/service-provenance"
 import { signInLog, writeDiagnostic } from "../lifecycle/sign-in-log"
 import { sigmaService } from "../../shared/sigma.mjs"
+import { accountDesktop } from "./account-profile"
 import { managedRuntime, type Runtime } from "./managed-runtime"
 
 export { WithdrawalError } from "@opencode/thape/managed"
@@ -234,6 +245,30 @@ export function logout(root: string, directory: string) {
   logoutEnrollment(root, build.adapter.path, undefined, build.packaged)
 }
 
+export async function resetAccount(base: string, directory: string) {
+  const build = staged(directory)
+  if (!build.packaged) throw new Error("Account reset requires a packaged desktop")
+  const desktop = accountDesktop(base)
+  const root = path.join(desktop, "managed")
+  mkdirSync(desktop, { recursive: true, mode: 0o700 })
+  if (!windows) mkdirSync(root, { recursive: true, mode: 0o700 })
+  logoutEnrollment(root, build.adapter.path, undefined, true)
+
+  // A background service can outlive both windows. Let withdrawal stop it
+  // before moving its registration, runtime and database together.
+  const file = path.join(root, "state/opencode/service-eric_dev.json")
+  const info = existsSync(file) ? registration(readFileSync(file, "utf8")) : undefined
+  const until = Date.now() + 30000
+  while (info && (await ownerAlive(info)) !== false) {
+    if (Date.now() >= until) throw new Error("Managed service still running")
+    await setTimeout(250)
+  }
+
+  const accounts = path.join(base, "accounts")
+  if (desktop !== base) renameSync(desktop, path.join(accounts, randomUUID()))
+  mkdirSync(path.join(accounts, "active"), { recursive: true, mode: 0o700 })
+}
+
 export async function checkPreviousService(root: string, home: string) {
   // Previous CLI releases do not participate in the shared database lock.
   // Check on attach, not just at enrollment, including a Lite-first launch.
@@ -258,7 +293,8 @@ export async function attach(
 
   if (build.packaged && existsSync(path.join(root, "../.thape-sso-bearer-api-key")))
     throw new Error("Verify the previous desktop account in Electron")
-  const home = build.packaged ? homedir() : root
+  const isolated = build.packaged && path.basename(path.dirname(root)) === "active"
+  const home = !build.packaged ? root : isolated ? path.join(root, "home") : homedir()
   const owner = enrollment(root, build.adapter.path, home)
 
   if (!owner) throw new DesktopAuthError("rejected")
@@ -279,7 +315,7 @@ export async function attach(
     const database = lstatSync(owner.database, { throwIfNoEntry: false })
 
     if (database && (!database.isFile() || database.nlink > 1)) throw new Error("Invalid desktop database")
-    signInLog(root, "shared-history")
+    signInLog(root, isolated ? "isolated-history" : "shared-history")
   }
 
   const file = path.join(root, "state/opencode/service-eric_dev.json")

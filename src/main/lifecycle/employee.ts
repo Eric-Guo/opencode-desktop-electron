@@ -16,6 +16,7 @@ import {
 } from "@opencode/thape/managed"
 import { DesktopAuthError, desktopEmployee } from "@opencode/thape/sso"
 import { Option, Schema } from "effect"
+import { accountDesktop } from "../service/account-profile"
 import { APP_ID } from "../constants"
 import { environmentBearer } from "./environment-bearer"
 import { signInLog } from "./sign-in-log"
@@ -144,7 +145,7 @@ export async function prepareManaged(root: string, inherited?: string) {
   if (app.isPackaged) {
     if (
       !import.meta.env.OPENCODE_SIGMA_MANAGED ||
-      root !== path.join(app.getPath("appData"), APP_ID, "managed") ||
+      desktop !== accountDesktop(path.join(app.getPath("appData"), APP_ID)) ||
       app.getPath("userData") !== desktop
     )
       throw new Error("Invalid managed desktop profile")
