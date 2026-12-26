@@ -183,36 +183,16 @@ export async function prepareManaged(root: string, inherited?: string) {
             closeLegacy(root)
           throw error
         })
-    } else if (!current) {
-      const first = () =>
-        !existsSync(path.join(root, "legacy-closed")) &&
-        !existsSync(legacyBearer(desktop)) &&
-        !enrollment(root, adapter)
-      const automatic = app.isPackaged && !existsSync(path.join(root, "owner")) && first()
-      const token = automatic ? await environmentBearer(inherited) : undefined
-
-      if (automatic) signInLog(root, token ? "environment-found" : "environment-missing")
-      const enrolled =
-        token && /^[!-~]{1,8192}$/.test(token)
-          ? await saveEnrollment(root, adapter, () => verifyEmployee(root, adapter, token), first)
-              .then(() => true)
-              .catch((error) => {
-                if (error instanceof DesktopAuthError && error.reason === "rejected") return false
-                throw error
-              })
-          : false
-
-      if (!enrolled && lite) {
+    } else if (!current && !(await enrollFromEnvironment(root, adapter, inherited))) {
+      if (lite) {
         app.exit(78)
         return false
       }
 
-      if (!enrolled) {
-        const login = await signIn(root, adapter)
+      const login = await signIn(root, adapter)
 
-        if (!login) return false
-        dismiss = login
-      }
+      if (!login) return false
+      dismiss = login
     }
   } catch (error) {
     if (error instanceof CredentialStoreError && !app.isPackaged) {
@@ -275,6 +255,29 @@ export async function prepareManaged(root: string, inherited?: string) {
   await poll()
 
   return { dismiss }
+}
+
+async function enrollFromEnvironment(root: string, adapter: string, inherited?: string) {
+  if (!app.isPackaged || existsSync(path.join(root, "owner"))) return false
+
+  // Explicit sign-out seals unattended enrollment even before the first login.
+  const eligible = () =>
+    !existsSync(path.join(root, "legacy-closed")) &&
+    !existsSync(legacyBearer(path.dirname(root))) &&
+    !enrollment(root, adapter)
+
+  if (!eligible()) return false
+
+  const token = await environmentBearer(inherited)
+  signInLog(root, token ? "environment-found" : "environment-missing")
+  if (!token || !/^[!-~]{1,8192}$/.test(token)) return false
+
+  return saveEnrollment(root, adapter, () => verifyEmployee(root, adapter, token), eligible)
+    .then(() => true)
+    .catch((error) => {
+      if (error instanceof DesktopAuthError && error.reason === "rejected") return false
+      throw error
+    })
 }
 
 // The existing account dialog runs alone in a temporary partition. No desktop
