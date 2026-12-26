@@ -158,7 +158,7 @@ export const registerIpcHandlers = Effect.gen(function* () {
       )
         throw new Error("Invalid account sender")
 
-      if (action === "current-user") return null
+      if (action === "current-user") return managedConnection().user
 
       if (action === "sign-out") return signOut(root)
 

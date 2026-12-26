@@ -18,6 +18,7 @@ export type DesktopWindowState = {
 
 export function createDesktopPlatform(api: ElectronAPI, windowState: DesktopWindowState): Platform {
   const os = desktopOS()
+  const currentUser = window.electron.currentUser
 
   return {
     platform: "desktop",
@@ -26,6 +27,13 @@ export function createDesktopPlatform(api: ElectronAPI, windowState: DesktopWind
     aboutVersion: import.meta.env.OPENCODE_ABOUT_VERSION,
     windowID: windowState.id,
     settingsWindow: windowState.settingsWindow,
+    getAccountLabel: currentUser
+      ? async () => {
+          const user = await currentUser()
+
+          return user.chinese_name ? `${user.chinese_name} (${user.clerk_code})` : user.clerk_code
+        }
+      : undefined,
     openSettingsWindow: (url) => api.openSettingsWindow(url),
     ...createDesktopFiles(api, os),
     ...createDesktopStorage(api),
