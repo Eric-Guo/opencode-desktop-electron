@@ -13,6 +13,7 @@ import {
   recoverPending,
   replaceEnrollment,
   WithdrawalError,
+  workspaceRoot,
 } from "@opencode/thape/managed"
 import { DesktopAuthError, desktopEmployee } from "@opencode/thape/sso"
 import { Option, Schema } from "effect"
@@ -146,7 +147,7 @@ export async function prepareManaged(root: string, inherited?: string) {
     if (
       !import.meta.env.OPENCODE_SIGMA_MANAGED ||
       desktop !== accountDesktop(path.join(app.getPath("appData"), APP_ID)) ||
-      app.getPath("userData") !== desktop
+      app.getPath("userData") !== path.dirname(workspaceRoot(root))
     )
       throw new Error("Invalid managed desktop profile")
 
@@ -210,6 +211,15 @@ export async function prepareManaged(root: string, inherited?: string) {
 
   // The Lite supervisor attaches after this process releases the desktop lock.
   if (lite) {
+    app.exit(0)
+    return false
+  }
+
+  // The first verified login after reset can identify a returning employee.
+  // Chromium has already opened the temporary profile, so select the original
+  // one before ready on a fresh launch, without replaying the sign-in dialog.
+  if (app.isPackaged && app.getPath("userData") !== path.dirname(workspaceRoot(root))) {
+    app.relaunch()
     app.exit(0)
     return false
   }

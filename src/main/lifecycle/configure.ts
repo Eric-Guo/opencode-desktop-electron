@@ -4,6 +4,7 @@ import { enableCompileCache } from "node:module"
 import { homedir, tmpdir } from "node:os"
 import path from "node:path"
 import { app } from "electron"
+import { workspaceRoot } from "@opencode/thape/managed"
 import { sigmaVersion } from "../../shared/sigma.mjs"
 import { debugBuild, memoryLogInterval } from "@opencode/gui-plugins/debug/options"
 import { APP_ID, APP_NAME, APP_USER_MODEL_ID, CHANNEL } from "../constants"
@@ -21,7 +22,8 @@ const jsCallStackFeature = "DocumentPolicyIncludeJSCallStacksInCrashReports"
 export function configureApplication() {
   const base = path.join(app.getPath("appData"), APP_ID)
   const managed = app.isPackaged && import.meta.env.OPENCODE_SIGMA_MANAGED
-  const desktop = managed ? accountDesktop(base) : base
+  const root = path.join(managed ? accountDesktop(base) : base, "managed")
+  const desktop = managed ? path.dirname(workspaceRoot(root)) : base
   if (managed) {
     if (testOnboarding || CHANNEL !== "dev" || !import.meta.env.OPENCODE_DESKTOP_EXTENSION)
       throw new Error("Invalid SigmaAgents desktop build")
@@ -36,7 +38,7 @@ export function configureApplication() {
     delete process.env.OPENCODE_DESKTOP_USER_DATA
     delete process.env.OPENCODE_CONFIG_DIR
     delete process.env.OPENCODE_DB
-    process.env.SIGMA_LITE_ROOT = path.join(desktop, "managed")
+    process.env.SIGMA_LITE_ROOT = root
   }
 
   try {
