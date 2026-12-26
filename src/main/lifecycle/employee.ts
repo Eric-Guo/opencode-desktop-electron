@@ -216,7 +216,7 @@ export async function prepareManaged(root: string, inherited?: string) {
   }
 
   // The first verified login after reset can identify a returning employee.
-  // Chromium has already opened the temporary profile, so select the original
+  // Chromium has already opened the temporary profile, so select the saved
   // one before ready on a fresh launch, without replaying the sign-in dialog.
   if (app.isPackaged && app.getPath("userData") !== path.dirname(workspaceRoot(root))) {
     app.relaunch()

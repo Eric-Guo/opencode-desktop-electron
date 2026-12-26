@@ -13,7 +13,6 @@ import {
 } from "node:fs"
 import { Agent, createServer, request } from "node:http"
 import { connect, type Socket } from "node:net"
-import { homedir } from "node:os"
 import path from "node:path"
 import { setTimeout } from "node:timers/promises"
 import { promisify } from "node:util"
@@ -21,12 +20,10 @@ import { desktopStartupBundle } from "@opencode/app/i18n/desktop-native"
 import {
   CredentialStoreError,
   credential,
-  desktopOwner,
   enrollment,
   instancePassword,
   logoutEnrollment,
   serviceConfig,
-  workspaceRoot,
 } from "@opencode/thape/managed"
 import { DesktopAuthError, desktopEmployee } from "@opencode/thape/sso"
 import { Effect, Option, Schema, Semaphore } from "effect"
@@ -34,7 +31,7 @@ import { spawnServiceContender } from "../../../../client/src/service-contender"
 import { ownerAlive } from "../../../../client/src/service-provenance"
 import { signInLog, writeDiagnostic } from "../lifecycle/sign-in-log"
 import { sigmaService } from "../../shared/sigma.mjs"
-import { accountDesktop } from "./account-profile"
+import { accountDesktop, accountProfile } from "./account-profile"
 import { managedRuntime, type Runtime } from "./managed-runtime"
 
 export { WithdrawalError } from "@opencode/thape/managed"
@@ -295,12 +292,9 @@ export async function attach(
 
   if (build.packaged && existsSync(path.join(root, "../.thape-sso-bearer-api-key")))
     throw new Error("Verify the previous desktop account in Electron")
-  const workspace = build.packaged ? workspaceRoot(root) : root
-  const isolated = build.packaged && path.basename(path.dirname(workspace)) === "active"
-  const home = !build.packaged ? root : isolated ? path.join(root, "home") : homedir()
-  const owner = enrollment(root, build.adapter.path, home)
-
-  if (!owner) throw new DesktopAuthError("rejected")
+  const profile = accountProfile(root, build.adapter.path, build.packaged)
+  if (!profile) throw new DesktopAuthError("rejected")
+  const owner = profile.owner
   const token = credential(build.adapter.path, "read", owner.id)
 
   const employee = await desktopEmployee(token, fetchEmployee).catch((error) => {
@@ -313,15 +307,12 @@ export async function attach(
     throw new DesktopAuthError("mismatch")
   }
 
-  const scope = workspace === root ? owner.scope : desktopOwner(path.join(workspace, "owner")).scope
-  const liteHome = path.join(workspace, "lite-" + scope)
-
   if (build.packaged) {
-    await checkPreviousService(root, home)
+    await checkPreviousService(root, profile.home)
     const database = lstatSync(owner.database, { throwIfNoEntry: false })
 
     if (database && (!database.isFile() || database.nlink > 1)) throw new Error("Invalid desktop database")
-    signInLog(root, isolated ? "isolated-history" : "shared-history")
+    signInLog(root, profile.isolated ? "isolated-history" : "shared-history")
   }
 
   const file = path.join(root, "state/opencode/service-eric_dev.json")
@@ -349,12 +340,14 @@ export async function attach(
       ...Object.fromEntries(Object.keys(process.env).map((key) => [key, undefined])),
       // location.get defaults to the service home. Keep 7777's existing
       // project path independent of which client wins election.
-      HOME: home,
-      ...(windows ? windowsEnvironment(root, home) : { SHELL: "/bin/sh", PATH: "/usr/bin:/bin:/usr/sbin:/sbin" }),
+      HOME: profile.home,
+      ...(windows
+        ? windowsEnvironment(root, profile.home)
+        : { SHELL: "/bin/sh", PATH: "/usr/bin:/bin:/usr/sbin:/sbin" }),
       TMPDIR: path.join(root, "cache"),
       XDG_CONFIG_HOME: path.join(root, "config"),
       XDG_STATE_HOME: path.join(root, "state"),
-      XDG_DATA_HOME: path.join(workspace, "data"),
+      XDG_DATA_HOME: path.join(profile.workspace, "data"),
       XDG_CACHE_HOME: path.join(root, "cache"),
       OPENCODE_CONFIG_DEFAULTS_DIR: path.join(directory, "../thape-config"),
       OPENCODE_CLIENT: "desktop",
@@ -415,7 +408,7 @@ export async function attach(
           instancePassword(token, info.id),
         )
 
-        if (connection) return { ...connection, user: employee.user, home, liteHome }
+        if (connection) return { ...connection, user: employee.user, home: profile.home, liteHome: profile.liteHome }
       } else if (!attempt || (attempt.exited() && attempts.length < 2)) {
         if (!runtime) signInLog(root, "service-staging")
         runtime ??= await managedRuntime(root, build, true)

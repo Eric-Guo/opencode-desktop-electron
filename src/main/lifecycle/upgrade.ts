@@ -19,6 +19,7 @@ import {
   closeLegacy,
   credential,
   desktopOwner,
+  employeeWorkspace,
   enrollment,
   profile,
   replaceEnrollment,
@@ -242,7 +243,18 @@ export async function bindEmployee(
     }
   }
 
-  if (!owner) publishMetadata(root, file, { subject, scope: randomUUID(), upgrading: mode === "upgrade" })
+  if (!owner) {
+    const workspace = employeeWorkspace(root, subject)
+    if (workspace) {
+      const dir = path.resolve(root, "../..", workspace, "managed")
+      if (!existsSync(dir)) {
+        mkdirSync(path.dirname(dir), { mode: 0o700 })
+        if (process.platform !== "win32") mkdirSync(dir, { mode: 0o700 })
+        publishMetadata(dir, profile(dir, adapter), { subject, scope: randomUUID() })
+      }
+    }
+    publishMetadata(root, file, { subject, scope: randomUUID(), upgrading: mode === "upgrade", workspace })
+  }
   signInLog(root, "configuration")
   const config = path.join(root, "config/opencode/service-eric_dev.json")
 

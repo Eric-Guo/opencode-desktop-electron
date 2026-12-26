@@ -1,10 +1,20 @@
 import { expect, test } from "bun:test"
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs"
-import { tmpdir } from "node:os"
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs"
+import { homedir, tmpdir } from "node:os"
 import path from "node:path"
 import { createHash, randomUUID } from "node:crypto"
-import { credential, enrollment, logoutEnrollment, recoverPending } from "@opencode/thape/managed"
-import { legacyBearer, upgradeEligible, upgradeEmployee } from "./upgrade"
+import { credential, enrollment, logoutEnrollment, recoverPending, workspaceRoot } from "@opencode/thape/managed"
+import { accountProfile } from "../service/account-profile"
+import { bindEmployee, legacyBearer, upgradeEligible, upgradeEmployee } from "./upgrade"
 
 test.skipIf(process.platform !== "darwin")("only an unconsumed desktop upgrade can request continuation", async () => {
   const desktop = realpathSync(mkdtempSync(path.join(tmpdir(), "upgrade-")))
@@ -259,6 +269,56 @@ test.skipIf(process.platform !== "darwin")(
       await expect(f.resume()).rejects.toThrow()
       expect(existsSync(f.file)).toBe(true)
       expect(enrollment(f.root)).toBeUndefined()
+    }
+  },
+)
+
+test.skipIf(process.platform !== "darwin")(
+  "each returning employee resumes the same workspace across resets",
+  async () => {
+    const base = realpathSync(mkdtempSync(path.join(tmpdir(), "accounts-")))
+    const accounts = path.join(base, "accounts")
+    const active = path.join(accounts, "active")
+    const root = path.join(active, "managed")
+    const original = path.join(base, "managed")
+    const legacy = path.join(accounts, randomUUID(), "managed")
+    const workspaces = new Map<string, string>()
+    const lite = new Map<string, string>()
+    const adapter = "/usr/bin/true"
+    try {
+      for (const [dir, subject] of [
+        [original, "A"],
+        [legacy, "C"],
+      ]) {
+        mkdirSync(dir, { recursive: true, mode: 0o700 })
+        writeFileSync(path.join(dir, "owner"), JSON.stringify({ subject, scope: randomUUID() }))
+        workspaces.set(subject, dir)
+      }
+      mkdirSync(path.join(legacy, "home"))
+      for (const subject of ["A", "B", "A", "B", "C", "D", "B", "D", "C"]) {
+        mkdirSync(root, { recursive: true, mode: 0o700 })
+        expect(workspaceRoot(root)).toBe(root)
+        await bindEmployee(root, adapter, subject, fetch, "interactive")
+        const selected = workspaceRoot(root)
+        expect(selected).not.toBe(root)
+        if (!workspaces.has(subject)) {
+          expect([...workspaces.values()]).not.toContain(selected)
+          workspaces.set(subject, selected)
+        }
+        expect(selected).toBe(workspaces.get(subject)!)
+        writeFileSync(path.join(root, "enrolled-" + randomUUID()), "")
+        const profile = accountProfile(root, adapter, true)!
+        const home = subject === "A" ? homedir() : path.join(selected, "home")
+        expect(profile.owner.database).toBe(path.join(home, ".local/share/opencode/opencode-eric_dev.db"))
+        if (!lite.has(subject)) lite.set(subject, profile.liteHome)
+        expect(profile.liteHome).toBe(lite.get(subject)!)
+        expect(path.dirname(profile.liteHome)).toBe(selected)
+        logoutEnrollment(root, adapter, undefined, true)
+        expect(workspaceRoot(root)).toBe(selected)
+        renameSync(active, path.join(accounts, randomUUID()))
+      }
+    } finally {
+      rmSync(base, { recursive: true, force: true })
     }
   },
 )
