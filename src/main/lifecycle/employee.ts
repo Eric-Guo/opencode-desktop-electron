@@ -136,6 +136,7 @@ export async function startupFailed(root: string, error?: Error) {
 // Run before registering the storage snapshot handler or restoring any window.
 export async function prepareManaged(root: string, inherited?: string) {
   setNativeTranslations(desktopStartupBundle(app.getPreferredSystemLanguages()))
+  const lite = app.isPackaged && process.platform === "darwin" && process.argv.includes("--sigma-lite-enroll")
   const desktop = app.isPackaged ? path.dirname(root) : app.getPath("userData")
 
   if (!import.meta.env.OPENCODE_DESKTOP_EXTENSION) throw new Error("Missing desktop extension")
@@ -202,6 +203,11 @@ export async function prepareManaged(root: string, inherited?: string) {
               })
           : false
 
+      if (!enrolled && lite) {
+        app.exit(78)
+        return false
+      }
+
       if (!enrolled) {
         const login = await signIn(root, adapter)
 
@@ -219,6 +225,12 @@ export async function prepareManaged(root: string, inherited?: string) {
     if (!(error instanceof WithdrawalError)) throw error
     accountWindow("withdrawal")
 
+    return false
+  }
+
+  // The Lite supervisor attaches after this process releases the desktop lock.
+  if (lite) {
+    app.exit(0)
     return false
   }
 
