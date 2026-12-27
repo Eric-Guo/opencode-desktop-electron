@@ -34,6 +34,9 @@ import { ownerAlive } from "../../../../client/src/service-provenance"
 import { signInLog, writeDiagnostic } from "../lifecycle/sign-in-log"
 import { sigmaService } from "../../shared/sigma.mjs"
 import { accountDesktop, accountProfile } from "./account-profile"
+import { openDatabase } from "../storage/database"
+import { createStateStore } from "../storage/state"
+import { managedProxy } from "./managed-proxy"
 import { managedRuntime, type Runtime } from "./managed-runtime"
 
 export { WithdrawalError } from "@opencode/thape/managed"
@@ -243,11 +246,12 @@ export async function attach(
   // and opening the existing history. Never extend an active grant for this.
   const start = Date.now()
 
-  const contender = (runtime: Runtime) => {
+  const contender = (runtime: Runtime, environment: Record<string, string>) => {
     mkdirSync(path.dirname(owner.lease), { recursive: true, mode: 0o700 })
 
     return spawnServiceContender(runtime.adapter, ["serve", owner.lease, runtime.binary], {
       ...Object.fromEntries(Object.keys(process.env).map((key) => [key, undefined])),
+      ...environment,
       // location.get defaults to the service home. Keep 7777's existing
       // project path independent of which client wins election.
       HOME: profile.home,
@@ -272,7 +276,12 @@ export async function attach(
   const retire = new Set<string>()
   let runtime: Runtime | undefined
 
+  const userData = build.packaged ? path.dirname(profile.workspace) : path.join(root, "desktop")
+  const database = openDatabase(path.join(userData, "drafts.sqlite"))
+  const state = createStateStore(database.db)
   try {
+    const proxy = await managedProxy(state, process.env)
+    const previous = proxy.changed ? snapshot(file) : undefined
     while (Date.now() - start < 60_000 && owner.current()) {
       const original = snapshot(file)
       const info = original && registration(original)
@@ -286,8 +295,8 @@ export async function attach(
       if (info && (await ownerAlive(info)) !== false) {
         if (info.url !== "http://" + host + ":" + config.port) throw new Error("Incompatible managed service")
 
-        if (info.version !== build.version) {
-          if (!build.packaged) throw new Error("Incompatible managed service")
+        if (info.version !== build.version || original === previous) {
+          if (!build.packaged && info.version !== build.version) throw new Error("Incompatible managed service")
 
           if (Date.now() - start >= 20_000) break
           // Ask this instance to retire only when the usual peer, job and
@@ -318,14 +327,17 @@ export async function attach(
           (event) => signInLog(root, event),
         )
 
-        if (connection) return { ...connection, user: employee.user, home: profile.home, liteHome: profile.liteHome }
+        if (connection) {
+          proxy.applied()
+          return { ...connection, user: employee.user, home: profile.home, liteHome: profile.liteHome }
+        }
       } else if (!attempt || (attempt.exited() && attempts.length < 2)) {
         if (!runtime) signInLog(root, "service-staging")
         runtime ??= await managedRuntime(root, build, true)
 
         if (owner.current()) {
           signInLog(root, "service-starting")
-          attempts.push(contender(runtime))
+          attempts.push(contender(runtime, proxy.environment))
         }
       }
 
@@ -338,6 +350,8 @@ export async function attach(
   } finally {
     attempts.forEach((attempt) => attempt.release())
     retire.forEach((marker) => rmSync(marker, { force: true }))
+    state.close()
+    database.close()
   }
 }
 

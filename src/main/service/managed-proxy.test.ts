@@ -1,0 +1,60 @@
+import { expect, test } from "bun:test"
+import { createProxySettings } from "../proxy-settings"
+import { openDatabase } from "../storage/database"
+import { createStateStore } from "../storage/state"
+import { macProxyEnvironment, managedProxy } from "./managed-proxy"
+
+test("macOS static proxy settings supply enabled routes and bypasses", () => {
+  expect(
+    macProxyEnvironment(`<dictionary> {
+  ExceptionsList : <array> {
+    0 : *.internal.test
+    1 : localhost
+  }
+  HTTPEnable : 0
+  HTTPProxy : unused.test
+  HTTPPort : 8080
+  HTTPSEnable : 1
+  HTTPSProxy : proxy.test
+  HTTPSPort : 8888
+  SOCKSEnable : 1
+  SOCKSProxy : ::1
+  SOCKSPort : 1080
+}`),
+  ).toEqual({
+    https_proxy: "http://proxy.test:8888",
+    all_proxy: "socks5://[::1]:1080",
+    no_proxy: "*.internal.test,localhost",
+  })
+})
+
+test("managed launch applies only proxy variables and recognizes a retained service after a settings change", async () => {
+  const database = openDatabase(":memory:")
+  const state = createStateStore(database.db)
+  const env = { HTTPS_PROXY: "http://launch.test:8100", NO_PROXY: "internal.test", PRIVATE_KEY: "private" }
+  try {
+    const initial = await managedProxy(state, env)
+    expect(initial.environment.https_proxy).toBe(env.HTTPS_PROXY)
+    expect(initial.environment.NO_PROXY).toContain("localhost")
+    expect(initial.environment.NO_PROXY).toContain("internal.test")
+    expect(initial.environment.PRIVATE_KEY).toBeUndefined()
+    initial.applied()
+    expect((await managedProxy(state, env)).changed).toBe(false)
+    expect((await managedProxy(state, { HTTPS_PROXY: "http://new.test" })).changed).toBe(true)
+    createProxySettings(state).set({ mode: "manual", url: "http://saved.test:8111", bypass: "saved.test" })
+    const manual = await managedProxy(state, env)
+    expect(manual.changed).toBe(true)
+    expect(manual.environment.HTTPS_PROXY).toBe("http://saved.test:8111")
+    expect(manual.environment.no_proxy).toContain("saved.test")
+    expect(createProxySettings(state).pending()).toBe(true)
+    manual.applied()
+    expect(createProxySettings(state).pending()).toBe(false)
+    createProxySettings(state).set({ mode: "direct" })
+    const direct = await managedProxy(state, env)
+    expect(direct.environment.HTTPS_PROXY).toBe("")
+    expect(direct.environment.NO_PROXY).toContain("*")
+  } finally {
+    state.close()
+    database.close()
+  }
+})
