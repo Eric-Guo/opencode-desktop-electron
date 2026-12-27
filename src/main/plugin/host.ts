@@ -834,6 +834,14 @@ export function createHost(input: {
 
     // Every plugin's context has the members only built-ins use, which `builtinMainContext` reads.
     const context: BuiltinMainContext = {
+      managedRemote:
+        builtin && process.env.SIGMA_LITE_ROOT !== undefined
+          ? async (method) => {
+              const { managedConnection } = await import("../lifecycle/employee")
+
+              return managedConnection().remote(method)
+            }
+          : undefined,
       id,
       options: loaded.options ?? {},
       get client() {
