@@ -1,6 +1,7 @@
 import { $ } from "bun"
 import { copyFile, mkdir, rm } from "node:fs/promises"
 import path from "node:path"
+import { canStamp, commitSlot, stamp, versionSlot } from "../../../script/sigma-stamp.mjs"
 import { parseCliVersion } from "../src/main/service/cli-version"
 import { buildCliToResources, getCurrentCli, resolveChannel } from "./utils"
 import { serverVersion, verifyWindowsCli, windowsCliDir, windowsServer } from "./windows-cli"
@@ -36,12 +37,16 @@ const cross = process.platform !== "win32"
 
 const target = cli.rustTarget
 
+const commit = prebuilt
+  ? undefined
+  : process.env.OPENCODE_NATIVE_COMMIT || (await $`git -C ../.. rev-parse HEAD`.text()).trim()
+const stamping = !prebuilt && process.env.OPENCODE_DESKTOP_EXTENSION === "../desktop-tab" && canStamp(version)
+const stampCommit = stamping && commit?.length === commitSlot.length
+
 const env = {
   ...process.env,
-  OPENCODE_VERSION: version,
-  ...(!prebuilt && {
-    OPENCODE_NATIVE_COMMIT: process.env.OPENCODE_NATIVE_COMMIT || (await $`git -C ../.. rev-parse HEAD`.text()).trim(),
-  }),
+  OPENCODE_VERSION: stamping ? versionSlot : version,
+  OPENCODE_NATIVE_COMMIT: stampCommit ? commitSlot : commit,
   CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS:
     process.env.CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS ?? "-C target-feature=+crt-static",
 }
@@ -55,19 +60,20 @@ const source =
   prebuilt ??
   path.resolve(root, process.env.CARGO_TARGET_DIR ?? "target", cross ? target : "", "release", "opencode-native.exe")
 
+await copyFile(source, native)
+if (stamping) stamp(native, version, stampCommit ? commit : undefined)
+
 if (cross && !prebuilt) {
-  if (!Buffer.from(await Bun.file(source).arrayBuffer()).includes(version))
+  if (!Buffer.from(await Bun.file(native).arrayBuffer()).includes(version))
     throw new Error("Native CLI does not contain the bundled server version")
 } else {
   const runner = cross ? ["wine"] : []
 
-  for (const file of [server, source]) {
+  for (const file of [server, native]) {
     if (parseCliVersion((await $`${[...runner, file]} --version`.text()).trim()) !== version)
       throw new Error(`Expected ${file} to report version ${version}`)
   }
 }
-
-await copyFile(source, native)
 
 await verifyWindowsCli(output, server)
 

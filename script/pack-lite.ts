@@ -1,5 +1,5 @@
 import { $ } from "bun"
-import { versionSlot } from "../../../script/sigma-stamp.mjs"
+import { canStamp, versionSlot } from "../../../script/sigma-stamp.mjs"
 import { cp, mkdtemp, rename, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import path from "node:path"
@@ -37,7 +37,7 @@ export async function packLite(resources: string, version: string, windows: bool
     DYLD_FALLBACK_LIBRARY_PATH: [path.resolve(path.dirname(rustc), "../lib"), process.env.DYLD_FALLBACK_LIBRARY_PATH]
       .filter(Boolean)
       .join(path.delimiter),
-    OPENCODE_RUNE_VERSION: !windows && version.length === versionSlot.length ? versionSlot : version,
+    OPENCODE_RUNE_VERSION: canStamp(version) ? versionSlot : version,
     OPENCODE_RUNE_DISPLAY_VERSION: sigmaVersion,
     OPENCODE_RUNE_WINDOW_TITLE: "SigmaAgents Lite",
     OPENCODE_RUNE_SERVICE_FILE: "service-eric_dev.json",
@@ -66,7 +66,7 @@ export async function packLite(resources: string, version: string, windows: bool
     try {
       const adapter = path.join(temp, "sigma-windows.exe")
       await $`bash ${path.join(script, "build-sigma-windows.sh")} ${adapter}`
-      await $`node ${path.join(script, "stage-sigma-lite.mjs")} ${stage} ${service} ${path.join(profile, "opencode-desktop-thin.exe")} ${version} ${path.join(runtime, "node.exe")} ${adapter} ${path.join(profile, "opencode_desktop_app.dll")}`
+      await $`node ${path.join(script, "stage-sigma-lite.mjs")} ${stage} ${service} ${path.join(profile, "opencode-desktop-thin.exe")} ${version} ${path.join(runtime, "node.exe")} ${adapter} ${path.join(profile, "opencode_desktop_app.dll")}`.env(env)
     } finally {
       await rm(temp, { recursive: true, force: true })
     }

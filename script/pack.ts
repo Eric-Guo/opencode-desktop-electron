@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 import { $ } from "bun"
-import { commitSlot, stamp, versionSlot } from "../../../script/sigma-stamp.mjs"
+import { canStamp, commitSlot, stamp, versionSlot } from "../../../script/sigma-stamp.mjs"
 import { existsSync } from "node:fs"
 import { cp, mkdir, readdir, rm, stat, unlink } from "node:fs/promises"
 import path from "node:path"
@@ -167,7 +167,7 @@ async function packMacCli(resources: string) {
   const version = parseCliVersion((await $`${server} --version`.text()).trim())
   const native = path.join(resources, "opencode-native")
   const commit = process.env.OPENCODE_NATIVE_COMMIT || (await $`git -C ../.. rev-parse HEAD`.text()).trim()
-  const stamping = sigma && version.length === versionSlot.length
+  const stamping = sigma && canStamp(version)
   await $`bun run cargo build --locked --release --bin opencode-native`.cwd(root).env({
     ...process.env,
     OPENCODE_VERSION: stamping ? versionSlot : version,
