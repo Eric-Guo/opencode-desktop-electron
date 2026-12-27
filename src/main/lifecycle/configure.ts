@@ -36,7 +36,7 @@ export function configureApplication() {
 
     delete process.env.OPENCODE_DESKTOP_TEST_ROOT
     delete process.env.OPENCODE_DESKTOP_USER_DATA
-    delete process.env.OPENCODE_CONFIG_DIR
+    delete process.env.OPENCODE_CONFIG_DEFAULTS_DIR
     delete process.env.OPENCODE_DB
     process.env.SIGMA_LITE_ROOT = root
   }

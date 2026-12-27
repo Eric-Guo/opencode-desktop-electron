@@ -259,7 +259,8 @@ export async function attach(
       XDG_STATE_HOME: path.join(root, "state"),
       XDG_DATA_HOME: path.join(profile.workspace, "data"),
       XDG_CACHE_HOME: path.join(root, "cache"),
-      OPENCODE_CONFIG_DEFAULTS_DIR: path.join(directory, "../thape-config"),
+      OPENCODE_CONFIG_DEFAULTS_DIR:
+        (build.packaged && process.env.OPENCODE_CONFIG_DEFAULTS_DIR) || path.join(directory, "../thape-config"),
       OPENCODE_CLIENT: "desktop",
       OPENCODE_DISABLE_EMBEDDED_WEB_UI: "true",
       OPENCODE_DISABLE_MODELS_FETCH: "1",

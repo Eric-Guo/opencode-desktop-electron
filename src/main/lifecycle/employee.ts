@@ -151,6 +151,11 @@ export async function prepareManaged(root: string, inherited?: string) {
     )
       throw new Error("Invalid managed desktop profile")
 
+    // Managed service discovery precedes normal desktop initialization. Resolve the tab and service defaults once.
+    const { default: extension } = await import("#desktop-main-extension")
+    extension.environment?.({ resourcesPath: process.resourcesPath })
+    delete process.env.OPENCODE_CONFIG_DIR
+
     if (process.platform !== "win32") mkdirSync(root, { recursive: true, mode: 0o700 })
   } else if (desktop !== path.join(root, "desktop") || existsSync(legacyBearer(desktop)))
     throw new Error("Use a dedicated development profile")

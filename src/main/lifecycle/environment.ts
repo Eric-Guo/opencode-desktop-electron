@@ -74,6 +74,7 @@ export const preferApplicationEnvironment = Effect.gen(function* () {
       OPENCODE_DB: process.env.OPENCODE_DB ?? shellEnv?.OPENCODE_DB ?? "opencode-eric_dev.db",
       OPENCODE_CLIENT: "desktop",
     })
+    if (app.isPackaged && process.env.SIGMA_LITE_ROOT !== undefined) return
     extension.environment?.({
       resourcesPath: app.isPackaged ? process.resourcesPath : paths.developmentResourcesRoot,
     })
