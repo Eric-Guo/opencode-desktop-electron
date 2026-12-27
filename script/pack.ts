@@ -1,5 +1,6 @@
 #!/usr/bin/env bun
 import { $ } from "bun"
+import { commitSlot, stamp, versionSlot } from "../../../script/sigma-stamp.mjs"
 import { existsSync } from "node:fs"
 import { cp, mkdir, readdir, rm, stat, unlink } from "node:fs/promises"
 import path from "node:path"
@@ -165,12 +166,15 @@ async function packMacCli(resources: string) {
   const root = path.resolve(dir, "../cli-rs")
   const version = parseCliVersion((await $`${server} --version`.text()).trim())
   const native = path.join(resources, "opencode-native")
+  const commit = process.env.OPENCODE_NATIVE_COMMIT || (await $`git -C ../.. rev-parse HEAD`.text()).trim()
+  const stamping = sigma && version.length === versionSlot.length
   await $`bun run cargo build --locked --release --bin opencode-native`.cwd(root).env({
     ...process.env,
-    OPENCODE_VERSION: version,
-    OPENCODE_NATIVE_COMMIT: process.env.OPENCODE_NATIVE_COMMIT || (await $`git -C ../.. rev-parse HEAD`.text()).trim(),
+    OPENCODE_VERSION: stamping ? versionSlot : version,
+    OPENCODE_NATIVE_COMMIT: stamping && commit.length === commitSlot.length ? commitSlot : commit,
   })
   await cp(path.resolve(root, process.env.CARGO_TARGET_DIR ?? "target", "release", "opencode-native"), native)
+  if (stamping) stamp(native, version, commit.length === commitSlot.length ? commit : undefined)
   await $`codesign --force --sign - ${native}`
 
   if (parseCliVersion((await $`${native} --version`.text()).trim()) !== version)

@@ -1,4 +1,5 @@
 import { $ } from "bun"
+import { versionSlot } from "../../../script/sigma-stamp.mjs"
 import { cp, mkdtemp, rename, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import path from "node:path"
@@ -36,7 +37,7 @@ export async function packLite(resources: string, version: string, windows: bool
     DYLD_FALLBACK_LIBRARY_PATH: [path.resolve(path.dirname(rustc), "../lib"), process.env.DYLD_FALLBACK_LIBRARY_PATH]
       .filter(Boolean)
       .join(path.delimiter),
-    OPENCODE_RUNE_VERSION: version,
+    OPENCODE_RUNE_VERSION: !windows && version.length === versionSlot.length ? versionSlot : version,
     OPENCODE_RUNE_DISPLAY_VERSION: sigmaVersion,
     OPENCODE_RUNE_WINDOW_TITLE: "SigmaAgents Lite",
     OPENCODE_RUNE_SERVICE_FILE: "service-eric_dev.json",
@@ -71,7 +72,7 @@ export async function packLite(resources: string, version: string, windows: bool
     }
   } else {
     await cargo(["build", ...flags, "-p", "opencode-desktop", "--bin", "opencode-desktop"])
-    await $`node ${path.join(script, "stage-sigma-lite.mjs")} ${stage} ${service} ${path.join(profile, "opencode-desktop")} ${version} ${path.join(runtime, "bin/node")}`
+    await $`node ${path.join(script, "stage-sigma-lite.mjs")} ${stage} ${service} ${path.join(profile, "opencode-desktop")} ${version} ${path.join(runtime, "bin/node")}`.env(env)
   }
 
   await cp(path.join(runtime, "LICENSE"), path.join(stage, "NODE-LICENSE"))
