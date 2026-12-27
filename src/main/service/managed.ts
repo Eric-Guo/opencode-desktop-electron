@@ -263,7 +263,6 @@ export async function attach(
         (build.packaged && process.env.OPENCODE_CONFIG_DEFAULTS_DIR) || path.join(directory, "../thape-config"),
       OPENCODE_CLIENT: "desktop",
       OPENCODE_DISABLE_EMBEDDED_WEB_UI: "true",
-      OPENCODE_DISABLE_MODELS_FETCH: "1",
       SIGMA_LITE_ROOT: root,
       SIGMA_LITE_ENROLLMENT: owner.id,
     })
