@@ -116,9 +116,11 @@ const receipt = Schema.decodeUnknownSync(
 function digest(file: string, buffer: Buffer) {
   const hash = createHash("sha256")
   const fd = openSync(file, "r")
+
   try {
     for (;;) {
       const count = readSync(fd, buffer, 0, buffer.length, null)
+
       if (count === 0) return hash.digest("hex")
       hash.update(buffer.subarray(0, count))
     }
@@ -152,6 +154,7 @@ export function staged(directory: string) {
     throw new Error("Invalid managed stage")
 
   const buffer = Buffer.allocUnsafe(256 * 1024)
+
   for (const file of [build.adapter, build.service]) {
     if (realpathSync(file.path) !== file.path || digest(file.path, buffer) !== file.sha256)
       throw new Error("Managed build changed")
@@ -183,10 +186,12 @@ export function logout(root: string, directory: string) {
 
 export async function resetAccount(base: string, directory: string) {
   const build = staged(directory)
+
   if (!build.packaged) throw new Error("Account reset requires a packaged desktop")
   const desktop = accountDesktop(base)
   const root = path.join(desktop, "managed")
   mkdirSync(desktop, { recursive: true, mode: 0o700 })
+
   if (!windows) mkdirSync(root, { recursive: true, mode: 0o700 })
   logoutEnrollment(root, build.adapter.path, undefined, true)
 
@@ -195,12 +200,14 @@ export async function resetAccount(base: string, directory: string) {
   const file = path.join(root, "state/opencode/service-eric_dev.json")
   const info = existsSync(file) ? registration(readFileSync(file, "utf8")) : undefined
   const until = Date.now() + 30000
+
   while (info && (await ownerAlive(info)) !== false) {
     if (Date.now() >= until) throw new Error("Managed service still running")
     await setTimeout(250)
   }
 
   const accounts = path.join(base, "accounts")
+
   if (desktop !== base) renameSync(desktop, path.join(accounts, randomUUID()))
   mkdirSync(path.join(accounts, "active"), { recursive: true, mode: 0o700 })
 }
@@ -230,6 +237,7 @@ export async function attach(
   if (build.packaged && existsSync(path.join(root, "../.thape-sso-bearer-api-key")))
     throw new Error("Verify the previous desktop account in Electron")
   const profile = accountProfile(root, build.adapter.path, build.packaged)
+
   if (!profile) throw new DesktopAuthError("rejected")
   const owner = profile.owner
   const token = credential(build.adapter.path, "read", owner.id)
@@ -294,9 +302,11 @@ export async function attach(
   const userData = build.packaged ? path.dirname(profile.workspace) : path.join(root, "desktop")
   const database = openDatabase(path.join(userData, "drafts.sqlite"))
   const state = createStateStore(database.db)
+
   try {
     const proxy = await managedProxy(state, process.env)
     const previous = proxy.changed ? snapshot(file) : undefined
+
     while (Date.now() - start < 60_000 && owner.current()) {
       const original = snapshot(file)
       const info = original && registration(original)
@@ -344,6 +354,7 @@ export async function attach(
 
         if (connection) {
           proxy.applied()
+
           return { ...connection, user: employee.user, home: profile.home, liteHome: profile.liteHome }
         }
       } else if (!attempt || (attempt.exited() && attempts.length < 2)) {
