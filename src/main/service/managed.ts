@@ -1,9 +1,12 @@
 import { createHash, randomUUID } from "node:crypto"
 import {
+  closeSync,
   existsSync,
   lstatSync,
   mkdirSync,
+  openSync,
   readFileSync,
+  readSync,
   realpathSync,
   renameSync,
   rmSync,
@@ -110,6 +113,20 @@ const receipt = Schema.decodeUnknownSync(
   ),
 )
 
+function digest(file: string, buffer: Buffer) {
+  const hash = createHash("sha256")
+  const fd = openSync(file, "r")
+  try {
+    for (;;) {
+      const count = readSync(fd, buffer, 0, buffer.length, null)
+      if (count === 0) return hash.digest("hex")
+      hash.update(buffer.subarray(0, count))
+    }
+  } finally {
+    closeSync(fd)
+  }
+}
+
 export function staged(directory: string) {
   const manifest = receipt(readFileSync(path.join(directory, "lite-build.json"), "utf8"))
 
@@ -134,11 +151,9 @@ export function staged(directory: string) {
   )
     throw new Error("Invalid managed stage")
 
+  const buffer = Buffer.allocUnsafe(256 * 1024)
   for (const file of [build.adapter, build.service]) {
-    if (
-      realpathSync(file.path) !== file.path ||
-      createHash("sha256").update(readFileSync(file.path)).digest("hex") !== file.sha256
-    )
+    if (realpathSync(file.path) !== file.path || digest(file.path, buffer) !== file.sha256)
       throw new Error("Managed build changed")
   }
 
