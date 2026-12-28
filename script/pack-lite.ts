@@ -46,7 +46,11 @@ export async function packLite(resources: string, version: string, windows: bool
     OPENCODE_BROWSER_ENGINE_SOURCE: "",
   }
 
-  const cargo = (args: string[]) => $`cargo ${args}`.cwd(workspace).env(env)
+  // The Sigma wrapper records Cargo's actual compiler artifacts before staging.
+  const cargo = (args: string[]) =>
+    process.env.SIGMA_LITE_BUILD
+      ? $`node ${path.join(script, "build-sigma-lite.mjs")} ${args}`.cwd(workspace).env(env)
+      : $`cargo ${args}`.cwd(workspace).env(env)
   const flags = ["--locked", "--profile", "release-thin"]
 
   if (windows) {

@@ -57,7 +57,12 @@ if (sigma) {
   if (app) await verifyLite(path.join(app, "resources"), version)
 }
 
-const windowsCli = os === "win" && cli.cpu === "x64" && branch === "eric_dev" && !process.env.OPENCODE_CLI_DIST
+// Private Sigma candidates need the same native CLI and both verification passes.
+const windowsCli =
+  os === "win" &&
+  cli.cpu === "x64" &&
+  (branch === "eric_dev" || (sigma && !!process.env.SIGMA_LITE_BUILD)) &&
+  !process.env.OPENCODE_CLI_DIST
 
 const nodeOnly = process.env.OPENCODE_DESKTOP_CLI === "node"
 
