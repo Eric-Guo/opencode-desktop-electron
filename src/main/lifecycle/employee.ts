@@ -1,4 +1,5 @@
 import { app, BrowserWindow, dialog, ipcMain, session } from "electron"
+import log from "electron-log/main.js"
 import { randomUUID } from "node:crypto"
 import { once } from "node:events"
 import { existsSync, mkdirSync, readdirSync } from "node:fs"
@@ -20,7 +21,8 @@ import { Option, Schema } from "effect"
 import { accountDesktop } from "../service/account-profile"
 import { APP_ID } from "../constants"
 import { environmentBearer } from "./environment-bearer"
-import { signInLog } from "./sign-in-log"
+import { marks } from "./marks"
+import { signInLog, writeDiagnostic } from "./sign-in-log"
 import {
   bindEmployee,
   finishUpgrade,
@@ -31,7 +33,14 @@ import {
 } from "./upgrade"
 import { transition, type State } from "./account-machine"
 import { windowBootstrapArgument, type WindowBootstrap } from "../../shared/window-bootstrap"
-import { attach, authenticationMessage, checkPreviousService, logout, staged } from "../service/managed"
+import {
+  attach,
+  authenticationMessage,
+  checkPreviousService,
+  logout,
+  staged,
+  verificationDetails,
+} from "../service/managed"
 import { getKeepServiceRunning, syncKeepRunning } from "../service/keep-running"
 import { nativeT, setNativeTranslations } from "../native/translations"
 import { registerRendererProtocol } from "../windows/protocol"
@@ -59,14 +68,41 @@ function retire() {
   return previous.status === "signing" ? previous.pending.catch(() => undefined) : Promise.resolve()
 }
 
-export function lockManaged(_reason?: string, withdraw?: () => Promise<void>) {
+export function lockManaged(reason: string, withdraw?: () => Promise<void>, error?: Error) {
   const pending = retire()
 
   if (!pending) return
+  const details = { reason, ...verificationDetails(error) }
   void Promise.all([pending, withdraw?.().catch(recovery)]).then(([, result]) => {
     if (result) return accountWindow(result)
-    app.exit(78)
+    try {
+      // The last window is already gone. Windows can quit before an async dialog resolves.
+      if (app.isPackaged && process.platform === "win32" && startupTimeout(details)) {
+        if (dialog.showMessageBoxSync(startupDialog()) === 0) app.relaunch({ args: [] })
+      }
+    } finally {
+      app.exit(78)
+    }
   })
+
+  // The process can exit before the normal async logging pipeline drains.
+  const root = process.env.SIGMA_LITE_ROOT
+
+  if (root) writeDiagnostic(root, "sign-in.log", { event: "desktop-locked", ...details })
+  if (marks.logging) log.scope("main").error("managed desktop locked", details)
+}
+
+function startupTimeout(details: ReturnType<typeof verificationDetails> & { reason: string }) {
+  // Limit the startup prompt to the first ten seconds of workspace restoration.
+  if (!marks.window || Date.now() - marks.window >= 10_000) return false
+
+  return (
+    details.reason === "display-deadline" ||
+    details.check === "relay-deadline" ||
+    details.check === "verification-timeout" ||
+    details.check === "heartbeat-late" ||
+    (details.check === "grant-request" && details.code === "ABORT_ERR")
+  )
 }
 
 // oxlint-disable-next-line anti-slop/no-unknown-parameters -- Only the typed withdrawal error distinguishes these recovery states.
@@ -103,24 +139,28 @@ export async function signOut(root: string) {
 const request = (url: string, init: RequestInit) =>
   session.fromPartition("managed-auth").fetch(url, { ...init, credentials: "omit" })
 
+function startupDialog(error?: Error) {
+  const buttons = [nativeT("desktop.auth.retry"), nativeT("desktop.recovery.action.quit")]
+
+  if (error instanceof DesktopAuthError || error instanceof CredentialStoreError)
+    buttons.push(nativeT("desktop.auth.signOut"))
+
+  return {
+    type: "warning",
+    message: nativeT(authenticationMessage(error)),
+    buttons,
+    defaultId: 0,
+    cancelId: 1,
+  } satisfies Electron.MessageBoxOptions
+}
+
 // No renderer, stored project or account information is available before attachment.
 export async function startupFailed(root: string, error?: Error) {
   signInLog(root, "startup-failed")
   console.error("Managed desktop locked. Check the service build and sign-in, then reopen.")
 
   if (app.isPackaged) {
-    const buttons = [nativeT("desktop.auth.retry"), nativeT("desktop.recovery.action.quit")]
-
-    if (error instanceof DesktopAuthError || error instanceof CredentialStoreError)
-      buttons.push(nativeT("desktop.auth.signOut"))
-
-    const choice = await dialog.showMessageBox({
-      type: "warning",
-      message: nativeT(authenticationMessage(error)),
-      buttons,
-      defaultId: 0,
-      cancelId: 1,
-    })
+    const choice = await dialog.showMessageBox(startupDialog(error))
 
     // Relaunch only on an explicit choice, without replaying launch links.
     if (choice.response === 0) app.relaunch({ args: [] })
@@ -229,6 +269,11 @@ export async function prepareManaged(root: string, inherited?: string) {
     return false
   }
 
+  // On Windows the updater's synchronous CommonJS loads can starve the first
+  // heartbeat. Load the code before attachment and leave setup and errors to the plugin.
+  if (app.isPackaged && process.platform === "win32" && existsSync(path.join(process.resourcesPath, "app-update.yml")))
+    await import("electron-updater").catch(() => undefined)
+
   signInLog(root, "attach")
   const waiting = new AbortController()
 
@@ -264,8 +309,8 @@ export async function prepareManaged(root: string, inherited?: string) {
     const until = await active.verify()
     clearTimeout(previous)
     // Keep the display deadline armed while the next grant read is in flight.
-    const deadline = setTimeout(lockManaged, until - Date.now()).unref()
-    setTimeout(() => void poll(deadline).catch(lockManaged), 250).unref()
+    const deadline = setTimeout(() => lockManaged("display-deadline"), until - Date.now()).unref()
+    setTimeout(() => void poll(deadline).catch((error) => lockManaged("heartbeat", undefined, error)), 250).unref()
   }
 
   await poll()

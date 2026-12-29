@@ -61,13 +61,14 @@ const diagnosticError = Schema.decodeUnknownOption(
 
 // Only record known diagnostics. Exceptions can contain command arguments or grant payloads.
 export function liteLog(root: string, event: string, phase: string, cause?: unknown) {
+  writeDiagnostic(root, "lite.log", { pid: process.pid, event, phase, ...verificationDetails(cause) })
+}
+
+export function verificationDetails(cause?: unknown) {
   const failure = cause instanceof VerificationError ? cause : undefined
   const error = failure ? failure.cause : cause
   const details = error instanceof Error ? Option.getOrUndefined(diagnosticError(error)) : undefined
-  writeDiagnostic(root, "lite.log", {
-    pid: process.pid,
-    event,
-    phase,
+  return {
     check: failure?.check,
     elapsedMs: failure?.elapsedMs,
     remainingAtStartMs: failure?.remainingAtStartMs,
@@ -75,7 +76,7 @@ export function liteLog(root: string, event: string, phase: string, cause?: unkn
     status: details?.httpStatus,
     code: details?.code && diagnosticCodes.has(details.code) ? details.code : undefined,
     location: error instanceof Error ? error.stack?.match(/(?:sigma-lite|managed)\.mjs:\d+:\d+/)?.[0] : undefined,
-  })
+  }
 }
 
 export class LegacyServiceActiveError extends Error {}
