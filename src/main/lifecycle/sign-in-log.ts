@@ -33,8 +33,6 @@ type Event =
   | "startup-failed"
   | "attach"
   | "attached"
-  | "heartbeat-paused"
-  | "heartbeat-resumed"
 
 type DiagnosticFields = Record<string, string | number | undefined>
 

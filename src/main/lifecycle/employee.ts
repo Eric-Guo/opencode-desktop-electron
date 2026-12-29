@@ -1,4 +1,4 @@
-import { app, BaseWindow, BrowserWindow, dialog, ipcMain, session } from "electron"
+import { app, BrowserWindow, dialog, ipcMain, powerMonitor, session } from "electron"
 import log from "electron-log/main.js"
 import { randomUUID } from "node:crypto"
 import { once } from "node:events"
@@ -32,7 +32,6 @@ import {
   verifyEntitlement,
 } from "./upgrade"
 import { transition, type State } from "./account-machine"
-import { recoverableHeartbeat, watchHeartbeat } from "./heartbeat-machine"
 import { windowBootstrapArgument, type WindowBootstrap } from "../../shared/window-bootstrap"
 import {
   attach,
@@ -50,17 +49,14 @@ let account: State = { status: "open" }
 
 let connection: Awaited<ReturnType<typeof attach>> | undefined
 
-let heartbeat: ReturnType<typeof watchHeartbeat> | undefined
-
 export function managedConnection() {
   if (account.status === "locked" || !connection?.current()) throw new Error("Managed desktop locked")
 
   return connection
 }
 
-// A launch can still be wiring the service, CLI or menu when the display pauses.
 export async function waitForManagedConnection() {
-  await heartbeat?.wait()
+  if (!(await connection?.ensure())) throw new Error("Managed desktop unavailable")
 
   return managedConnection()
 }
@@ -72,18 +68,11 @@ function retire() {
   account = transition(account, { type: "retire" })
 
   if (previous === account) return
-  heartbeat?.stop()
-  app.off("browser-window-created", pauseNewWindow)
-  paused.clear()
+  connection?.close()
   app.removeListener("before-quit", quitDuringLogin)
   BrowserWindow.getAllWindows().forEach((win) => win.destroy())
 
   return previous.status === "signing" ? previous.pending.catch(() => undefined) : Promise.resolve()
-}
-
-export function relayFailure(reason: string, withdraw?: () => Promise<void>, error?: Error) {
-  if (!withdraw && heartbeat && recoverableHeartbeat(error)) return heartbeat.interrupt()
-  lockManaged(reason, withdraw, error)
 }
 
 function lockManaged(reason: string, withdraw?: () => Promise<void>, error?: Error) {
@@ -96,14 +85,7 @@ function lockManaged(reason: string, withdraw?: () => Promise<void>, error?: Err
   void Promise.all([pending, withdraw?.().catch(recovery)]).then(([, result]) => {
     if (result) return accountWindow(result)
 
-    try {
-      // The last window is already gone. Windows can quit before an async dialog resolves.
-      if (app.isPackaged && process.platform === "win32" && startupTimeout(details)) {
-        if (dialog.showMessageBoxSync(startupDialog()) === 0) app.relaunch({ args: [] })
-      }
-    } finally {
-      app.exit(78)
-    }
+    app.exit(78)
   })
 
   // The process can exit before the normal async logging pipeline drains.
@@ -112,19 +94,6 @@ function lockManaged(reason: string, withdraw?: () => Promise<void>, error?: Err
   if (root) writeDiagnostic(root, "sign-in.log", { event: "desktop-locked", ...details })
 
   if (marks.logging) log.scope("main").error("managed desktop locked", details)
-}
-
-function startupTimeout(details: ReturnType<typeof verificationDetails> & { reason: string }) {
-  // Limit the startup prompt to the first ten seconds of workspace restoration.
-  if (!marks.window || Date.now() - marks.window >= 10_000) return false
-
-  return (
-    details.reason === "display-deadline" ||
-    details.check === "relay-deadline" ||
-    details.check === "verification-timeout" ||
-    details.check === "heartbeat-late" ||
-    (details.check === "grant-request" && details.code === "ABORT_ERR")
-  )
 }
 
 // oxlint-disable-next-line anti-slop/no-unknown-parameters -- Only the typed withdrawal error distinguishes these recovery states.
@@ -139,7 +108,9 @@ function quitDuringLogin(event: Electron.Event) {
 }
 
 export async function signOut(root: string) {
-  const active = managedConnection()
+  // Withdrawal targets this enrollment even while transport is recovering.
+  if (account.status === "locked" || !connection) throw new Error("Managed desktop locked")
+  const active = connection
   const pending = retire()
 
   try {
@@ -294,11 +265,6 @@ export async function prepareManaged(root: string, inherited?: string) {
     return false
   }
 
-  // On Windows the updater's synchronous CommonJS loads can starve the first
-  // heartbeat. Load the code before attachment and leave setup and errors to the plugin.
-  if (app.isPackaged && process.platform === "win32" && existsSync(path.join(process.resourcesPath, "app-update.yml")))
-    await import("electron-updater").catch(() => undefined)
-
   signInLog(root, "attach")
   const waiting = new AbortController()
 
@@ -320,7 +286,14 @@ export async function prepareManaged(root: string, inherited?: string) {
   }, 8000)
 
   try {
-    connection = await attach(root, stage, request)
+    const active = await attach(root, stage, request)
+    connection = active
+    await active.start(root, lockManaged).catch((error) => {
+      active.close()
+      throw error
+    })
+    powerMonitor.on("resume", () => void active.recover())
+    app.once("will-quit", active.close)
   } finally {
     clearTimeout(timer)
     waiting.abort()
@@ -328,47 +301,10 @@ export async function prepareManaged(root: string, inherited?: string) {
 
   signInLog(root, "attached")
   syncKeepRunning(root, getKeepServiceRunning())
-  heartbeat = watchHeartbeat(connection, {
-    pause(timing) {
-      app.on("browser-window-created", pauseNewWindow)
-      BaseWindow.getAllWindows().forEach(pauseWindow)
-      writeDiagnostic(root, "sign-in.log", { event: "heartbeat-paused", ...timing })
-
-      if (marks.logging) log.scope("main").warn("heartbeat-paused", timing)
-    },
-    resume() {
-      app.off("browser-window-created", pauseNewWindow)
-      paused.forEach((saved, win) => {
-        if (win.isDestroyed()) return
-        win.contentView.setVisible(saved.visible)
-
-        if (saved.enabled) win.setEnabled(true)
-      })
-      paused.clear()
-      signInLog(root, "heartbeat-resumed")
-
-      if (marks.logging) log.scope("main").info("heartbeat-resumed")
-    },
-    lock: (reason, error) => lockManaged(reason, undefined, error),
-  })
-  await heartbeat.wait()
 
   if (account.status === "locked") return false
 
   return { dismiss }
-}
-
-// Keep the native windows and their renderers alive without displaying the workspace.
-const paused = new Map<BaseWindow, { visible: boolean; enabled: boolean }>()
-
-function pauseWindow(win: BaseWindow) {
-  paused.set(win, { visible: win.contentView.getVisible(), enabled: win.isEnabled() })
-  win.contentView.setVisible(false)
-  win.setEnabled(false)
-}
-
-function pauseNewWindow(_event: Electron.Event, win: BrowserWindow) {
-  pauseWindow(win)
 }
 
 async function enrollFromEnvironment(root: string, adapter: string, inherited?: string) {

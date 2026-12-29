@@ -75,8 +75,6 @@ export function verificationDetails(cause?: unknown) {
   return {
     check: failure?.check,
     elapsedMs: failure?.elapsedMs,
-    remainingAtStartMs: failure?.remainingAtStartMs,
-    ownerMs: failure?.ownerMs,
     status: details?.httpStatus,
     code: Predicate.isString(details?.code) && diagnosticCodes.has(details.code) ? details.code : undefined,
     exitCode: Predicate.isNumber(details?.code) ? details.code : undefined,
@@ -402,11 +400,6 @@ export async function attach(
   }
 }
 
-export function relay(
-  service: Awaited<ReturnType<typeof attach>>,
-  pid: () => number | undefined,
-  lock: Parameters<typeof privateRelay>[2],
-  renderer?: string,
-) {
-  return privateRelay(service, pid, lock, { renderer, lite: !renderer })
+export function relay(service: Awaited<ReturnType<typeof attach>>, pid: () => number | undefined, renderer?: string) {
+  return privateRelay(service, pid, { renderer, lite: !renderer })
 }
