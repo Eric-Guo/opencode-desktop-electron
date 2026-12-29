@@ -32,7 +32,7 @@ import {
   verifyEntitlement,
 } from "./upgrade"
 import { transition, type State } from "./account-machine"
-import { heartbeatTimeout, watchHeartbeat } from "./heartbeat-machine"
+import { recoverableHeartbeat, watchHeartbeat } from "./heartbeat-machine"
 import { windowBootstrapArgument, type WindowBootstrap } from "../../shared/window-bootstrap"
 import {
   attach,
@@ -82,15 +82,17 @@ function retire() {
 }
 
 export function relayFailure(reason: string, withdraw?: () => Promise<void>, error?: Error) {
-  if (!withdraw && heartbeat && heartbeatTimeout(error)) return heartbeat.expire()
+  if (!withdraw && heartbeat && recoverableHeartbeat(error)) return heartbeat.interrupt()
   lockManaged(reason, withdraw, error)
 }
 
 function lockManaged(reason: string, withdraw?: () => Promise<void>, error?: Error) {
+  // Destroying the last window can run quit handlers before we reach the log.
+  const lockedAt = new Date().toISOString()
   const pending = retire()
 
   if (!pending) return
-  const details = { reason, ...verificationDetails(error) }
+  const details = { reason, lockedAt, ...verificationDetails(error) }
   void Promise.all([pending, withdraw?.().catch(recovery)]).then(([, result]) => {
     if (result) return accountWindow(result)
 
@@ -327,10 +329,12 @@ export async function prepareManaged(root: string, inherited?: string) {
   signInLog(root, "attached")
   syncKeepRunning(root, getKeepServiceRunning())
   heartbeat = watchHeartbeat(connection, {
-    pause() {
+    pause(timing) {
       app.on("browser-window-created", pauseNewWindow)
       BaseWindow.getAllWindows().forEach(pauseWindow)
-      signInLog(root, "heartbeat-paused")
+      writeDiagnostic(root, "sign-in.log", { event: "heartbeat-paused", ...timing })
+
+      if (marks.logging) log.scope("main").warn("heartbeat-paused", timing)
     },
     resume() {
       app.off("browser-window-created", pauseNewWindow)
@@ -342,6 +346,8 @@ export async function prepareManaged(root: string, inherited?: string) {
       })
       paused.clear()
       signInLog(root, "heartbeat-resumed")
+
+      if (marks.logging) log.scope("main").info("heartbeat-resumed")
     },
     lock: (reason, error) => lockManaged(reason, undefined, error),
   })

@@ -7,7 +7,7 @@ type Timing = ReturnType<Service["timing"]>
 type State = ({ status: "active" } & Timing) | { status: "paused"; deadline: number } | { status: "stopped" }
 
 type Event =
-  | { type: "deadline"; at: number }
+  | { type: "deadline" | "interrupt"; at: number }
   | ({ type: "verified"; at: number; recovery: boolean } & Timing)
   | { type: "stop" }
 
@@ -16,23 +16,22 @@ export function transitionHeartbeat(state: State, event: Event): State {
 
   if (event.type === "stop") return { status: "stopped" }
 
-  if (event.at >= state.deadline) {
-    if (state.status === "paused") return { status: "stopped" }
-    // Recovery time is spent with the display and relay disabled. It never
-    // extends either the local authorization or the last known service grant.
-    const deadline = Math.min(state.deadline + 5000, state.expires)
+  if (event.at >= state.deadline || (state.status === "active" && event.type === "interrupt")) {
+    if (state.status === "paused" || event.at >= state.expires) return { status: "stopped" }
 
-    return event.at < deadline ? { status: "paused", deadline } : { status: "stopped" }
+    // The workspace and relay stay disabled. Neither a delayed timer nor a
+    // retry can move recovery past the last grant verified before the pause.
+    return { status: "paused", deadline: state.expires }
   }
 
-  if (event.type === "deadline" || event.recovery !== (state.status === "paused")) return state
+  if (event.type !== "verified" || event.recovery !== (state.status === "paused")) return state
 
   if (event.deadline <= event.at) return state
 
   return { status: "active", deadline: event.deadline, expires: event.expires }
 }
 
-export function heartbeatTimeout(error?: Error) {
+export function recoverableHeartbeat(error?: Error) {
   if (!(error instanceof VerificationError)) return false
 
   if (error.check === "heartbeat-late" || error.check === "verification-timeout" || error.check === "relay-deadline")
@@ -42,17 +41,25 @@ export function heartbeatTimeout(error?: Error) {
 
   if (!(cause instanceof Error)) return false
 
-  if (error.check === "grant-request") return "code" in cause && cause.code === "ABORT_ERR"
+  const code = "code" in cause ? cause.code : undefined
 
-  // execFile reports a killed child for its timeout. A normal nonzero exit
-  // means the helper could not confirm ownership and must remain terminal.
-  return error.check === "owner" && "killed" in cause && cause.killed === true
+  if (error.check === "grant-request" || error.check === "relay-request")
+    return (
+      code === "ABORT_ERR" ||
+      code === "ECONNRESET" ||
+      code === "EPIPE" ||
+      code === "ETIMEDOUT" ||
+      code === "ECONNREFUSED"
+    )
+
+  // A nonzero exit or a mismatched identity remains terminal, however long it took.
+  return error.check === "owner" && (code === "ABORT_ERR" || ("killed" in cause && cause.killed === true))
 }
 
 export function watchHeartbeat(
   service: Service,
   host: {
-    pause: () => void
+    pause: (timing: { reason: string; lateMs: number; recoveryMs: number }) => void
     resume: () => void
     lock: (reason: string, error?: Error) => void
   },
@@ -88,9 +95,13 @@ export function watchHeartbeat(
     } else {
       arm()
 
-      if (state.status === "paused") {
+      if (state.status === "paused" && before.status === "active" && event.type !== "stop") {
         service.suspend()
-        host.pause()
+        host.pause({
+          reason: event.type === "interrupt" ? "relay" : "display-deadline",
+          lateMs: Math.max(0, event.at - before.deadline),
+          recoveryMs: state.deadline - event.at,
+        })
       }
 
       if (before.status === "paused") host.resume()
@@ -121,7 +132,7 @@ export function watchHeartbeat(
       await service.verify(recovery)
       dispatch({ type: "verified", at: Date.now(), recovery, ...service.timing() })
     } catch (error) {
-      if (!(error instanceof Error) || !heartbeatTimeout(error)) {
+      if (!(error instanceof Error) || !recoverableHeartbeat(error)) {
         dispatch({ type: "stop" })
 
         return host.lock("heartbeat", error instanceof Error ? error : undefined)
@@ -145,7 +156,7 @@ export function watchHeartbeat(
   void check()
 
   return {
-    expire,
+    interrupt: () => dispatch({ type: "interrupt", at: Date.now() }),
     async wait() {
       await started
       dispatch({ type: "deadline", at: Date.now() })

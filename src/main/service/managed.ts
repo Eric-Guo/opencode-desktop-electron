@@ -31,7 +31,7 @@ import {
   privateRelay,
   snapshot,
 } from "@opencode/thape/desktop-client"
-import { Option, Schema } from "effect"
+import { Option, Predicate, Schema } from "effect"
 import { spawnServiceContender } from "../../../../client/src/service-contender"
 import { ownerAlive } from "../../../../client/src/service-provenance"
 import { signInLog, writeDiagnostic } from "../lifecycle/sign-in-log"
@@ -56,7 +56,10 @@ const diagnosticCodes = new Set([
 ])
 
 const diagnosticError = Schema.decodeUnknownOption(
-  Schema.Struct({ code: Schema.optional(Schema.String), httpStatus: Schema.optional(Schema.Number) }),
+  Schema.Struct({
+    code: Schema.optional(Schema.Union([Schema.String, Schema.Int])),
+    httpStatus: Schema.optional(Schema.Number),
+  }),
 )
 
 // Only record known diagnostics. Exceptions can contain command arguments or grant payloads.
@@ -75,7 +78,8 @@ export function verificationDetails(cause?: unknown) {
     remainingAtStartMs: failure?.remainingAtStartMs,
     ownerMs: failure?.ownerMs,
     status: details?.httpStatus,
-    code: details?.code && diagnosticCodes.has(details.code) ? details.code : undefined,
+    code: Predicate.isString(details?.code) && diagnosticCodes.has(details.code) ? details.code : undefined,
+    exitCode: Predicate.isNumber(details?.code) ? details.code : undefined,
     location: error instanceof Error ? error.stack?.match(/(?:sigma-lite|managed)\.mjs:\d+:\d+/)?.[0] : undefined,
   }
 }
