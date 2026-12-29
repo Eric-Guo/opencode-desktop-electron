@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, session } from "electron"
+import { app, BaseWindow, BrowserWindow, dialog, ipcMain, session } from "electron"
 import log from "electron-log/main.js"
 import { randomUUID } from "node:crypto"
 import { once } from "node:events"
@@ -32,6 +32,7 @@ import {
   verifyEntitlement,
 } from "./upgrade"
 import { transition, type State } from "./account-machine"
+import { heartbeatTimeout, watchHeartbeat } from "./heartbeat-machine"
 import { windowBootstrapArgument, type WindowBootstrap } from "../../shared/window-bootstrap"
 import {
   attach,
@@ -49,10 +50,19 @@ let account: State = { status: "open" }
 
 let connection: Awaited<ReturnType<typeof attach>> | undefined
 
+let heartbeat: ReturnType<typeof watchHeartbeat> | undefined
+
 export function managedConnection() {
   if (account.status === "locked" || !connection?.current()) throw new Error("Managed desktop locked")
 
   return connection
+}
+
+// A launch can still be wiring the service, CLI or menu when the display pauses.
+export async function waitForManagedConnection() {
+  await heartbeat?.wait()
+
+  return managedConnection()
 }
 
 // Only the host that claims retirement may report an outcome. Tear down every
@@ -62,19 +72,28 @@ function retire() {
   account = transition(account, { type: "retire" })
 
   if (previous === account) return
+  heartbeat?.stop()
+  app.off("browser-window-created", pauseNewWindow)
+  paused.clear()
   app.removeListener("before-quit", quitDuringLogin)
   BrowserWindow.getAllWindows().forEach((win) => win.destroy())
 
   return previous.status === "signing" ? previous.pending.catch(() => undefined) : Promise.resolve()
 }
 
-export function lockManaged(reason: string, withdraw?: () => Promise<void>, error?: Error) {
+export function relayFailure(reason: string, withdraw?: () => Promise<void>, error?: Error) {
+  if (!withdraw && heartbeat && heartbeatTimeout(error)) return heartbeat.expire()
+  lockManaged(reason, withdraw, error)
+}
+
+function lockManaged(reason: string, withdraw?: () => Promise<void>, error?: Error) {
   const pending = retire()
 
   if (!pending) return
   const details = { reason, ...verificationDetails(error) }
   void Promise.all([pending, withdraw?.().catch(recovery)]).then(([, result]) => {
     if (result) return accountWindow(result)
+
     try {
       // The last window is already gone. Windows can quit before an async dialog resolves.
       if (app.isPackaged && process.platform === "win32" && startupTimeout(details)) {
@@ -89,6 +108,7 @@ export function lockManaged(reason: string, withdraw?: () => Promise<void>, erro
   const root = process.env.SIGMA_LITE_ROOT
 
   if (root) writeDiagnostic(root, "sign-in.log", { event: "desktop-locked", ...details })
+
   if (marks.logging) log.scope("main").error("managed desktop locked", details)
 }
 
@@ -233,6 +253,7 @@ export async function prepareManaged(root: string, inherited?: string) {
     } else if (!current && !(await enrollFromEnvironment(root, adapter, inherited))) {
       if (lite) {
         app.exit(78)
+
         return false
       }
 
@@ -257,6 +278,7 @@ export async function prepareManaged(root: string, inherited?: string) {
   // The Lite supervisor attaches after this process releases the desktop lock.
   if (lite) {
     app.exit(0)
+
     return false
   }
 
@@ -266,6 +288,7 @@ export async function prepareManaged(root: string, inherited?: string) {
   if (app.isPackaged && app.getPath("userData") !== path.dirname(workspaceRoot(root))) {
     app.relaunch()
     app.exit(0)
+
     return false
   }
 
@@ -303,19 +326,43 @@ export async function prepareManaged(root: string, inherited?: string) {
 
   signInLog(root, "attached")
   syncKeepRunning(root, getKeepServiceRunning())
-  const active = connection
+  heartbeat = watchHeartbeat(connection, {
+    pause() {
+      app.on("browser-window-created", pauseNewWindow)
+      BaseWindow.getAllWindows().forEach(pauseWindow)
+      signInLog(root, "heartbeat-paused")
+    },
+    resume() {
+      app.off("browser-window-created", pauseNewWindow)
+      paused.forEach((saved, win) => {
+        if (win.isDestroyed()) return
+        win.contentView.setVisible(saved.visible)
 
-  const poll = async (previous?: NodeJS.Timeout) => {
-    const until = await active.verify()
-    clearTimeout(previous)
-    // Keep the display deadline armed while the next grant read is in flight.
-    const deadline = setTimeout(() => lockManaged("display-deadline"), until - Date.now()).unref()
-    setTimeout(() => void poll(deadline).catch((error) => lockManaged("heartbeat", undefined, error)), 250).unref()
-  }
+        if (saved.enabled) win.setEnabled(true)
+      })
+      paused.clear()
+      signInLog(root, "heartbeat-resumed")
+    },
+    lock: (reason, error) => lockManaged(reason, undefined, error),
+  })
+  await heartbeat.wait()
 
-  await poll()
+  if (account.status === "locked") return false
 
   return { dismiss }
+}
+
+// Keep the native windows and their renderers alive without displaying the workspace.
+const paused = new Map<BaseWindow, { visible: boolean; enabled: boolean }>()
+
+function pauseWindow(win: BaseWindow) {
+  paused.set(win, { visible: win.contentView.getVisible(), enabled: win.isEnabled() })
+  win.contentView.setVisible(false)
+  win.setEnabled(false)
+}
+
+function pauseNewWindow(_event: Electron.Event, win: BrowserWindow) {
+  pauseWindow(win)
 }
 
 async function enrollFromEnvironment(root: string, adapter: string, inherited?: string) {
@@ -331,6 +378,7 @@ async function enrollFromEnvironment(root: string, adapter: string, inherited?: 
 
   const token = await environmentBearer(inherited)
   signInLog(root, token ? "environment-found" : "environment-missing")
+
   if (!token || !/^[!-~]{1,8192}$/.test(token)) return false
 
   return saveEnrollment(root, adapter, () => verifyEmployee(root, adapter, token), eligible)
@@ -488,6 +536,7 @@ async function signInEmployee(root: string, adapter: string, user: { username: s
   )
 
   if (Option.isNone(data)) throw new DesktopAuthError("invalid")
+
   return verifyEmployee(root, adapter, data.value.jwt_token.trim())
 }
 

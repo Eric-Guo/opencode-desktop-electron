@@ -100,7 +100,7 @@ const resolveBundledCli = Effect.fn("DesktopCli.resolveBundled")(function* (isol
       ? yield* Effect.promise(() => import("../lifecycle/employee"))
       : undefined
 
-  const active = managed?.managedConnection()
+  const active = managed ? yield* Effect.promise(managed.waitForManagedConnection) : undefined
 
   const bundled = app.isPackaged
     ? (active?.binary ?? path.join(process.resourcesPath, executableName()))

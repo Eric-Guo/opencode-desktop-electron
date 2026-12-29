@@ -35,12 +35,12 @@ export const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
     if (process.env.SIGMA_LITE_ROOT !== undefined) {
-      const { lockManaged, managedConnection } = yield* Effect.promise(() => import("../lifecycle/employee"))
-      const active = managedConnection()
+      const { relayFailure, waitForManagedConnection } = yield* Effect.promise(() => import("../lifecycle/employee"))
+      const active = yield* Effect.promise(waitForManagedConnection)
       const { relay } = yield* Effect.promise(() => import("./managed"))
       const renderer = "Bearer " + randomUUID()
 
-      const server = relay(active, () => process.pid, lockManaged, renderer)
+      const server = relay(active, () => process.pid, relayFailure, renderer)
 
       yield* Effect.acquireRelease(
         Effect.promise(
@@ -64,11 +64,7 @@ export const layer = Layer.effect(
 
       SidecarCredentials.set(data, renderer)
 
-      const connection = Effect.sync(() => {
-        managedConnection()
-
-        return data
-      })
+      const connection = Effect.promise(waitForManagedConnection).pipe(Effect.as(data))
 
       return Service.of({ connection, reconnect: connection, stop: Effect.void })
     }
@@ -100,7 +96,9 @@ export const layer = Layer.effect(
       ? Effect.void
       : Effect.gen(function* () {
           const cli = yield* desktopCli.resolve
-          yield* Effect.tryPromise(() => client.Service.stop({ file: registrationFile(path, cli.version), pty: "clear" }))
+          yield* Effect.tryPromise(() =>
+            client.Service.stop({ file: registrationFile(path, cli.version), pty: "clear" }),
+          )
         }).pipe(
           Effect.tap(() => Effect.logInfo("v2 CLI background service stopped")),
           Effect.asVoid,

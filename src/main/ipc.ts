@@ -75,7 +75,7 @@ export const registerIpcHandlers = Effect.gen(function* () {
       (process.platform === "darwin" || process.platform === "win32") &&
       app.isPackaged &&
       import.meta.env.OPENCODE_SIGMA_MANAGED
-        ? createLiteMenuItem(managed.managedConnection().current, root)
+        ? createLiteMenuItem((yield* Effect.promise(managed.waitForManagedConnection)).current, root)
         : undefined,
     installCli: yield* createCliInstaller(desktopCli),
     createWindow: lifecycle.createWindow,
@@ -90,9 +90,7 @@ export const registerIpcHandlers = Effect.gen(function* () {
     contents.on("before-input-event", (_event, input) => {
       // Ctrl+R renames the session and Ctrl+Shift+R toggles review in the renderer,
       // so the default menu's Reload and Force Reload must not take them.
-      contents.setIgnoreMenuShortcuts(
-        input.control && !input.meta && !input.alt && input.key.toLowerCase() === "r",
-      )
+      contents.setIgnoreMenuShortcuts(input.control && !input.meta && !input.alt && input.key.toLowerCase() === "r")
 
       if (input.type !== "keyDown" || input.key !== "Escape") return
       contents.send(DragCancelEvent)
