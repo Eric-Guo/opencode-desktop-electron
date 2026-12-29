@@ -4,7 +4,7 @@ import { desktopExtension } from "./script/extension"
 import { resolve } from "node:path"
 import { pickerPlugin } from "./script/picker"
 import { getCurrentCli, nodePtyPackage } from "./script/utils"
-import { sigmaVersion } from "./src/shared/sigma.mjs"
+import { sigmaVersion, windowsRelease } from "./src/shared/sigma.mjs"
 
 function resolveChannel() {
   const raw = process.env.OPENCODE_CHANNEL
@@ -59,6 +59,7 @@ export async function createDesktopConfig({ command, mode }: ConfigEnv, root = p
         alias: { "#desktop-main-extension": extension?.main ?? resolve("src/main/extension.ts") },
       },
       define: {
+        __SIGMA_WINDOWS_RELEASE__: JSON.stringify(managed && command === "build" ? windowsRelease(process.env) : ""),
         "import.meta.env.OPENCODE_SIGMA_MANAGED": JSON.stringify(managed),
         "import.meta.env.OPENCODE_DESKTOP_EXTENSION": JSON.stringify(!!extension),
         // Local renderer/server mode still uses the dev application identity and updater policy.

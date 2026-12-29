@@ -70,3 +70,82 @@ test("staged verifies both images synchronously with one bounded buffer and clos
     rmSync(root, { recursive: true })
   }
 })
+
+test("the packaged supervisor binds Windows release receipts to its compiled version", async () => {
+  const root = realpathSync(mkdtempSync(path.join(tmpdir(), "managed-release-")))
+  const stage = path.join(root, "sigma-lite")
+  const { sigmaService, sigmaVersion } = await import("../src/shared/sigma.mjs")
+  const dev = "0.0.0-dev-1234.2"
+
+  try {
+    mkdirSync(stage)
+
+    for (const release of [sigmaVersion, ""]) {
+      execFileSync("bun", [
+        "build",
+        "--target=node",
+        "--outfile",
+        path.join(stage, "managed.mjs"),
+        "--define",
+        "__SIGMA_WINDOWS_RELEASE__=" + JSON.stringify(release),
+        path.resolve(import.meta.dir, "../src/main/service/managed.ts"),
+      ])
+
+      for (const [platform, arch, version, packaged, valid] of [
+        ["win32", "x64", sigmaVersion, true, !!release],
+        ["win32", "x64", dev, true, !release],
+        ["win32", "x64", sigmaVersion + ".1", true, false],
+        ["win32", "x64", dev, false, !release],
+        ["win32", "arm64", sigmaVersion, true, false],
+        ["darwin", "arm64", sigmaVersion, true, false],
+        ["darwin", "arm64", dev, true, !release],
+      ]) {
+        const windows = platform === "win32"
+
+        function image(name) {
+          writeFileSync(path.resolve(stage, name), name)
+
+          return { path: name, sha256: new Bun.CryptoHasher("sha256").update(name).digest("hex") }
+        }
+
+        const receipt = {
+          version,
+          target: platform + "-" + arch,
+          appID: "ai.opencode.desktop",
+          service: image("../" + (packaged ? sigmaService(windows) : "opencode-cli")),
+          adapter: image(windows ? "sigma-windows.exe" : "sigma-mac"),
+          runtime: packaged ? image("node.exe") : undefined,
+        }
+
+        writeFileSync(path.join(stage, "lite-build.json"), JSON.stringify(receipt))
+
+        // Simulate the target OS only inside this disposable Node process.
+        const result = spawnSync(
+          "node",
+          [
+            "--input-type=module",
+            "-e",
+            `
+          Object.defineProperty(process, "platform", { value: ${JSON.stringify(platform)} })
+          Object.defineProperty(process, "arch", { value: ${JSON.stringify(arch)} })
+          const { staged } = await import("./managed.mjs")
+          console.log(staged(process.cwd()).version)
+        `,
+          ],
+          {
+            cwd: stage,
+            encoding: "utf8",
+            env: { ...process.env, OPENCODE_VERSION: version, SIGMA_WINDOWS_RELEASE: "1" },
+          },
+        )
+
+        if (!valid) expect(result.stderr).toContain("Incompatible managed desktop build")
+        expect(result.status).toBe(valid ? 0 : 1)
+
+        if (valid) expect(result.stdout.trim()).toBe(version)
+      }
+    }
+  } finally {
+    rmSync(root, { recursive: true })
+  }
+})

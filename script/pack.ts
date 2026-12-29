@@ -7,7 +7,7 @@ import path from "node:path"
 import { serverVersion, verifyWindowsCli, windowsCliDir, windowsServer } from "./windows-cli"
 import { packLite, verifyLite } from "./pack-lite"
 import { readCliAssets } from "../src/shared/cli-assets"
-import { sigmaService } from "../src/shared/sigma.mjs"
+import { sigmaService, windowsRelease } from "../src/shared/sigma.mjs"
 import { getConfig } from "../electron-builder.config"
 import { parseCliVersion } from "../src/main/service/cli-version"
 import { resolveBuildBranch } from "../../script/src/branch"
@@ -45,6 +45,10 @@ const sigma =
     (app && existsSync(path.join(app, "resources/sigma-lite"))))
 
 const version = readCliAssets(path.resolve("out/main"))?.version
+
+const release = windowsRelease(process.env)
+
+if (release && (!sigma || version !== release)) throw new Error("Expected matching SigmaAgents release assets")
 
 if (sigma) {
   if (!version || (process.env.OPENCODE_VERSION && process.env.OPENCODE_VERSION !== version))
@@ -101,7 +105,9 @@ if (app) {
   const installers = (await readdir("dist")).filter((file) => file.endsWith(".exe"))
 
   if (installers.length !== 1) throw new Error(`Expected one installer in dist, found ${installers.join(", ")}`)
-  await cp(path.join("dist", installers[0]), path.join(out, installers[0]))
+
+  // The release wrapper collects the complete updater set together after this final pass.
+  if (!release) await cp(path.join("dist", installers[0]), path.join(out, installers[0]))
 }
 
 if (!app && os === "linux") {
@@ -179,6 +185,7 @@ async function packMacCli(resources: string) {
     OPENCODE_NATIVE_COMMIT: stamping && commit.length === commitSlot.length ? commitSlot : commit,
   })
   await cp(path.resolve(root, process.env.CARGO_TARGET_DIR ?? "target", "release", "opencode-native"), native)
+
   if (stamping) stamp(native, version, commit.length === commitSlot.length ? commit : undefined)
   await $`codesign --force --sign - ${native}`
 

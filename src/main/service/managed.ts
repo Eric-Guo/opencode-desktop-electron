@@ -68,6 +68,7 @@ export function verificationDetails(cause?: unknown) {
   const failure = cause instanceof VerificationError ? cause : undefined
   const error = failure ? failure.cause : cause
   const details = error instanceof Error ? Option.getOrUndefined(diagnosticError(error)) : undefined
+
   return {
     check: failure?.check,
     elapsedMs: failure?.elapsedMs,
@@ -94,6 +95,12 @@ export function authenticationMessage(error?: Error) {
 export function liteRecovery(error: Error) {
   return desktopStartupBundle([Intl.DateTimeFormat().resolvedOptions().locale]).messages[authenticationMessage(error)]
 }
+
+// Both Electron and Lite compile this value into their own supervisor.
+// A receipt cannot opt in to release mode or select its own trusted version.
+declare const __SIGMA_WINDOWS_RELEASE__: string
+
+const release = typeof __SIGMA_WINDOWS_RELEASE__ === "undefined" ? "" : __SIGMA_WINDOWS_RELEASE__
 
 const windows = process.platform === "win32"
 
@@ -134,10 +141,13 @@ export function staged(directory: string) {
   const manifest = receipt(readFileSync(path.join(directory, "lite-build.json"), "utf8"))
 
   if (
-    manifest.runtime &&
-    (manifest.appID !== "ai.opencode.desktop" ||
+    (release || manifest.runtime) &&
+    (!manifest.runtime ||
+      manifest.appID !== "ai.opencode.desktop" ||
       manifest.target !== process.platform + "-" + process.arch ||
-      !/^0\.0\.0-dev-\d+(?:\.\d+)?$/.test(manifest.version))
+      (release
+        ? manifest.target !== "win32-x64" || manifest.version !== release
+        : !/^0\.0\.0-dev-\d+(?:\.\d+)?$/.test(manifest.version)))
   )
     throw new Error("Incompatible managed desktop build")
 
