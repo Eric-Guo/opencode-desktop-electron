@@ -99,7 +99,11 @@ export type DesktopExtension = {
   createWindow?(host: DesktopWindowHost): DesktopWindowExtension
   /** Bundled main plugins. IDs must be unique across built-ins and this extension; entries load lazily. */
   plugins?(host: DesktopExtensionServices): readonly Entry[]
-  ipc?(host: DesktopExtensionServices): Record<string, (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown>
+  /** Resolve managed SSO only after authorizing the calling site and its top-level frame. */
+  ipc?(
+    host: DesktopExtensionServices,
+    siteSso?: () => string,
+  ): Record<string, (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown>
 }
 
 export type DesktopRendererExtension = {

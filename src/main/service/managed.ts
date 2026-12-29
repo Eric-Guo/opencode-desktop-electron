@@ -366,7 +366,13 @@ export async function attach(
         if (connection) {
           proxy.applied()
 
-          return { ...connection, user: employee.user, home: profile.home, liteHome: profile.liteHome }
+          return {
+            ...connection,
+            user: employee.user,
+            siteSso: () => token,
+            home: profile.home,
+            liteHome: profile.liteHome,
+          }
         }
       } else if (!attempt || (attempt.exited() && attempts.length < 2)) {
         if (!runtime) signInLog(root, "service-staging")

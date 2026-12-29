@@ -139,7 +139,7 @@ export const registerIpcHandlers = Effect.gen(function* () {
 
   const unsubscribe = subscribeWebContents(wire)
 
-  const handlers = extension.ipc?.(host) ?? {}
+  const handlers = extension.ipc?.(host, managed && (() => managed.managedConnection().siteSso())) ?? {}
 
   // Keep managed sign-in away from the extension's plaintext writer.
   if (root && managed) {

@@ -24,6 +24,8 @@ The optional `beforeQuit` hook runs for the renderer's explicit quit request and
 
 Extensions create trusted bundled renderers through `createRenderer`; only these receive the normal desktop RPC bridge. External contents use `trackContents` for window ownership without receiving that bridge. Extension IPC handlers are registered and disposed centrally by `src/main/ipc.ts`. Extensions must validate their own sender, frame, origin, and payload boundaries; registration does not grant every renderer access.
 
+On a managed launch, the optional second argument to `ipc` resolves the current employee's SSO bearer for authorized site initialization. Call it only after checking the registered tab, top-level frame and allowed origin. Keep it out of `rendererData`, account identity and service connection data.
+
 Initialization can carry extension-owned fields while the normal sidecar boundary still omits the Basic credential. The legacy `AppGetCybrosCurrentUser` RPC is a compatibility forwarder for existing 7777 builds; its implementation lives in the optional extension. The generic account dialog and navigation/menu surfaces remain host-owned.
 
 For SigmaAgents, the manifest's `rendererConfig` points to `renderer.vite.ts`. The host merges this configuration into the Electron renderer build so the rail, 7777, PLM Meeting and Nexus UI share chunks and assets. Development prepares the same combined renderer for local tabs without development servers. The rail uses `createPanel` with an isolated preload. The SigmaAgents settings page uses the host's bundled GUI plugin hooks.
