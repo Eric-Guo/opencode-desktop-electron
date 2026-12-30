@@ -34,6 +34,7 @@ import {
 import { Option, Predicate, Schema } from "effect"
 import { spawnServiceContender } from "../../../../client/src/service-contender"
 import { ownerAlive } from "../../../../client/src/service-provenance"
+import { Flock } from "../../../../util/src/flock"
 import { signInLog, writeDiagnostic } from "../lifecycle/sign-in-log"
 import { sigmaService } from "../../shared/sigma.mjs"
 import { accountDesktop, accountProfile } from "./account-profile"
@@ -313,7 +314,14 @@ export async function attach(
   let runtime: Runtime | undefined
 
   const userData = build.packaged ? path.dirname(profile.workspace) : path.join(root, "desktop")
-  const database = openDatabase(path.join(userData, "drafts.sqlite"))
+
+  // Simultaneous first launches must not race WAL setup and schema migration.
+  const database = await Flock.withLock(
+    "sigma-drafts",
+    async () => openDatabase(path.join(userData, "drafts.sqlite")),
+    { dir: path.join(root, "cache"), staleMs: 10000, timeoutMs: 20000 },
+  )
+
   const state = createStateStore(database.db)
 
   try {
@@ -366,7 +374,10 @@ export async function attach(
         )
 
         if (connection) {
-          proxy.applied()
+          // Only the winning contender launched this environment. macOS execs
+          // the service in place. The Windows lease helper waits for its child.
+          const started = attempt && (windows ? !attempt.exited() : attempt.child.pid === info.pid)
+          proxy.applied(started ? "started" : "joined")
 
           return {
             ...connection,

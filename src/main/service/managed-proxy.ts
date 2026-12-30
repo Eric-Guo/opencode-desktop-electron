@@ -8,24 +8,44 @@ import type { StateStore } from "../storage/state"
 // Electron and Lite elect the service before the desktop's network layer starts.
 export async function managedProxy(state: StateStore, env: NodeJS.ProcessEnv) {
   const settings = createProxySettings(state)
+
+  // Saved Manual/Direct settings win. In Default, inherited HTTP(S)/ALL routes
+  // take precedence over macOS discovery. A failed lookup is not a Direct result.
   const system =
     settings.active.mode === "default" && process.platform === "darwin" && !getElectronProxyConfig(env)
-      ? await promisify(execFile)("/usr/sbin/scutil", ["--proxy"], { timeout: 2000 })
-          .then(({ stdout }) => macProxyEnvironment(stdout))
-          .catch(() => undefined)
+      ? await promisify(execFile)("/usr/sbin/scutil", ["--proxy"], { timeout: 2000 }).then(({ stdout }) =>
+          macProxyEnvironment(stdout),
+        )
       : undefined
-  const environment = getProxyEnvironment(
+
+  const resolved = getProxyEnvironment(
     settings.active,
     system ? { ...env, ...system, no_proxy: [env.no_proxy, system.no_proxy].join(",") } : env,
   )
 
-  // A service can outlive the desktop. Detect changes without persisting inherited proxy URLs.
-  const digest = createHash("sha256").update(JSON.stringify(environment)).digest("hex")
+  // NO_PROXY is a set of exclusions. Keep routes (including credentials) opaque.
+  const bypass = resolved.no_proxy.split(",").sort().join(",")
+
+  const environment =
+    settings.active.mode === "default" ? { ...resolved, no_proxy: bypass, NO_PROXY: bypass } : resolved
+
+  const digest = fingerprint(environment)
   const previous = state.get("opencode.proxy", "service")
+  // An older owner hashed the same exclusions in insertion order.
+  const legacy = previous !== null && previous !== digest && previous === fingerprint(resolved)
+
   return {
     environment,
-    changed: settings.pending() || (previous !== null && previous !== digest),
-    applied() {
+    changed: settings.pending() || (previous !== null && previous !== digest && !legacy),
+    applied(source: "started" | "joined") {
+      if (source === "joined") {
+        // Migrate an exact legacy match without acknowledging any saved change.
+        if (legacy && state.get("opencode.proxy", "service") === previous)
+          state.set("opencode.proxy", "service", digest)
+
+        return
+      }
+
       if (previous === digest && !settings.pending()) return
       state.set("opencode.proxy", "service", digest)
       settings.applied()
@@ -33,25 +53,37 @@ export async function managedProxy(state: StateStore, env: NodeJS.ProcessEnv) {
   }
 }
 
+function fingerprint(environment: Record<string, string>) {
+  return createHash("sha256").update(JSON.stringify(environment)).digest("hex")
+}
+
 export function macProxyEnvironment(text: string) {
   const fields = new Map<string, string>()
+
   for (const line of text.split("\n")) {
     const entry = line.trim().split(" : ")
+
     if (entry.length === 2) fields.set(entry[0], entry[1])
   }
+
   const result: Record<string, string> = {}
+
   for (const scheme of ["HTTP", "HTTPS", "SOCKS"]) {
     if (fields.get(scheme + "Enable") !== "1") continue
     const host = fields.get(scheme + "Proxy")
     const port = Number(fields.get(scheme + "Port"))
+
     if (!host || !Number.isInteger(port) || port < 1 || port > 65535) continue
     const address = host.includes(":") && !host.startsWith("[") ? "[" + host + "]" : host
     const socks = scheme === "SOCKS"
     result[socks ? "all_proxy" : scheme.toLowerCase() + "_proxy"] =
       (socks ? "socks5://" : "http://") + address + ":" + port
   }
+
   const exceptions = text.match(/ExceptionsList\s*:\s*<array>\s*\{([^}]*)\}/)?.[1]
+
   if (exceptions)
     result.no_proxy = Array.from(exceptions.matchAll(/^\s*\d+\s*:\s*(.+)$/gm), (match) => match[1].trim()).join(",")
+
   return result
 }

@@ -32,13 +32,14 @@ test("managed launch applies only proxy variables and recognizes a retained serv
   const database = openDatabase(":memory:")
   const state = createStateStore(database.db)
   const env = { HTTPS_PROXY: "http://launch.test:8100", NO_PROXY: "internal.test", PRIVATE_KEY: "private" }
+
   try {
     const initial = await managedProxy(state, env)
     expect(initial.environment.https_proxy).toBe(env.HTTPS_PROXY)
     expect(initial.environment.NO_PROXY).toContain("localhost")
     expect(initial.environment.NO_PROXY).toContain("internal.test")
     expect(initial.environment.PRIVATE_KEY).toBeUndefined()
-    initial.applied()
+    initial.applied("started")
     expect((await managedProxy(state, env)).changed).toBe(false)
     expect((await managedProxy(state, { HTTPS_PROXY: "http://new.test" })).changed).toBe(true)
     createProxySettings(state).set({ mode: "manual", url: "http://saved.test:8111", bypass: "saved.test" })
@@ -47,12 +48,57 @@ test("managed launch applies only proxy variables and recognizes a retained serv
     expect(manual.environment.HTTPS_PROXY).toBe("http://saved.test:8111")
     expect(manual.environment.no_proxy).toContain("saved.test")
     expect(createProxySettings(state).pending()).toBe(true)
-    manual.applied()
+    manual.applied("started")
     expect(createProxySettings(state).pending()).toBe(false)
     createProxySettings(state).set({ mode: "direct" })
     const direct = await managedProxy(state, env)
     expect(direct.environment.HTTPS_PROXY).toBe("")
     expect(direct.environment.NO_PROXY).toContain("*")
+  } finally {
+    state.close()
+    database.close()
+  }
+})
+
+test("either launcher joins a retained owner when only bypass order and aliases differ", async () => {
+  const database = openDatabase(":memory:")
+  const state = createStateStore(database.db)
+  const route = "proxy.test"
+  const hosts = ["one", "two"].map((name) => name + ".test")
+  const inherited = { HTTPS_PROXY: route, NO_PROXY: [...hosts, hosts[0]].join(";") }
+  const discovered = { https_proxy: route, no_proxy: hosts.toReversed().join(",") }
+
+  try {
+    for (const [first, second] of [
+      [inherited, discovered],
+      [discovered, inherited],
+    ]) {
+      const owner = await managedProxy(state, first)
+      owner.applied("started")
+      const peer = await managedProxy(state, second)
+      expect(peer.changed).toBe(false)
+      expect(peer.environment).toEqual(owner.environment)
+      expect((await managedProxy(state, { ...inherited, NO_PROXY: hosts[0] })).changed).toBe(true)
+    }
+  } finally {
+    state.close()
+    database.close()
+  }
+})
+
+test("joining a concurrent winner leaves a newer setting pending", async () => {
+  const database = openDatabase(":memory:")
+  const state = createStateStore(database.db)
+
+  try {
+    const owner = await managedProxy(state, { ALL_PROXY: "proxy.test" })
+    createProxySettings(state).set({ mode: "direct" })
+    const peer = await managedProxy(state, {})
+    owner.applied("started")
+    const launched = state.get("opencode.proxy", "service")
+    peer.applied("joined")
+    expect(createProxySettings(state).pending()).toBe(true)
+    expect(state.get("opencode.proxy", "service")).toBe(launched)
   } finally {
     state.close()
     database.close()
