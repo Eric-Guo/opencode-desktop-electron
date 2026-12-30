@@ -34,9 +34,17 @@ export async function managedProxy(state: StateStore, env: NodeJS.ProcessEnv) {
   // An older owner hashed the same exclusions in insertion order.
   const legacy = previous !== null && previous !== digest && previous === fingerprint(resolved)
 
+  const reason = settings.pending()
+    ? "proxy-settings"
+    : previous !== null && previous !== digest && !legacy
+      ? "proxy-environment"
+      : undefined
+
   return {
     environment,
-    changed: settings.pending() || (previous !== null && previous !== digest && !legacy),
+    changed: reason !== undefined,
+    reason,
+    source: settings.active.mode === "default" ? (system ? "system" : "environment") : settings.active.mode,
     applied(source: "started" | "joined") {
       if (source === "joined") {
         // Migrate an exact legacy match without acknowledging any saved change.

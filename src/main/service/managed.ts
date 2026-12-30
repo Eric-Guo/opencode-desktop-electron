@@ -358,6 +358,10 @@ export async function attach(
           if (!retire.has(marker)) {
             writeFileSync(marker, "", { mode: 0o600 })
             retire.add(marker)
+            writeDiagnostic(root, "sign-in.log", {
+              event: "service-retiring",
+              reason: info.version !== build.version ? "version" : proxy.reason,
+            })
           }
 
           await setTimeout(250)
@@ -403,7 +407,11 @@ export async function attach(
         runtime ??= await managedRuntime(root, build, true)
 
         if (owner.current()) {
-          signInLog(root, "service-starting")
+          writeDiagnostic(root, "sign-in.log", {
+            event: "service-starting",
+            proxySource: proxy.source,
+            proxyBypassCount: proxy.environment.no_proxy.split(",").length,
+          })
           attempts.push(contender(runtime, proxy.environment))
         }
       }
