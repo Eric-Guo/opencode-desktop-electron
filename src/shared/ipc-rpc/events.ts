@@ -1,7 +1,7 @@
 import { desktopZoomLevels } from "@opencode/app/desktop-menu"
 import { Effect, Schema } from "effect"
 import { Rpc, RpcGroup } from "effect/rpc"
-import { PluginInstalled, PluginMenubarItem, PluginPayload, PluginGuis } from "./plugins"
+import { PluginInstalled, PluginMenubarItem, PluginPayload } from "./plugins"
 
 // Deep links are waiting; the window takes them with AppTakeDeepLinks.
 export class DeepLinkReceived extends Schema.TaggedClass<DeepLinkReceived>()("DeepLinkReceived", {}) {}
@@ -67,12 +67,6 @@ export class PluginsChanged extends Schema.TaggedClass<PluginsChanged>()("Plugin
   list: Schema.Array(PluginInstalled),
 }) {}
 
-// The plugin GUIs main lists from the app's own server changed; windows load the new set.
-export class PluginGuisChanged extends Schema.TaggedClass<PluginGuisChanged>()(
-  "PluginGuisChanged",
-  PluginGuis.fields,
-) {}
-
 export class PluginMenubarItemsChanged extends Schema.TaggedClass<PluginMenubarItemsChanged>()(
   "PluginMenubarItemsChanged",
   { items: Schema.Array(PluginMenubarItem) },
@@ -102,7 +96,6 @@ export const DesktopEvent = Schema.Union([
   PluginEvent,
   PluginAvailable,
   PluginsChanged,
-  PluginGuisChanged,
   PluginMenubarItemsChanged,
 ])
 

@@ -40,9 +40,6 @@ export function createPluginBridge(): Bridge {
         ),
         listen("PluginsChanged", (event) => receive({ type: "installed", list: event.list })),
         listen("WindowFocusChanged", (event) => receive({ type: "focus", focused: event.focused })),
-        listen("PluginGuisChanged", (event) =>
-          receive({ type: "pluginGuis", plugins: event.plugins, reserved: event.reserved }),
-        ),
         listen("PluginMenubarItemsChanged", (event) => dispatch({ type: "menubar.changed", items: event.items })),
       ]
 
@@ -94,7 +91,6 @@ export function createPluginBridge(): Bridge {
     capture: (id) => invoke("PluginCapture", { id }).then((data) => data ?? undefined),
     runMenubarItem: (id) => send("PluginMenubarItem", { id }),
     configure: (servers) => send("PluginConfigure", { servers }),
-    pluginGuis: () => invoke("PluginGuis"),
     manager: {
       initial: window.electron.plugins,
       list: () => invoke("PluginList"),

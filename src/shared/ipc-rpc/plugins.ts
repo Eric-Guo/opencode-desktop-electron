@@ -64,26 +64,9 @@ export const PluginInstalled = Schema.Struct({
   builtin: Schema.Boolean,
   enabled: Schema.Boolean,
   error: Schema.optionalKey(Schema.String),
-  server: Schema.optionalKey(Schema.Boolean),
-  tui: Schema.optionalKey(Schema.Boolean),
-  unsupported: Schema.optionalKey(Schema.Boolean),
 })
 
 export type PluginInstalled = typeof PluginInstalled.Type
-
-export const PluginGuis = Schema.Struct({
-  plugins: Schema.Array(
-    Schema.Struct({
-      id,
-      revision: text(256),
-      code: Schema.String,
-      options: Schema.Record(Schema.String, Schema.Json),
-    }),
-  ),
-  reserved: Schema.Array(id),
-})
-
-export type PluginGuis = typeof PluginGuis.Type
 
 export const PluginMenubarItem = Schema.Struct({
   menu: Schema.String,
@@ -110,8 +93,6 @@ export const PluginRpcs = RpcGroup.make(
   Rpc.make("PluginMenubarItem", { payload: { id } }),
   Rpc.make("PluginMenubarItems", { success: Schema.Array(PluginMenubarItem) }),
   Rpc.make("PluginConfigure", { payload: { servers: Schema.Array(PluginEndpoint) } }),
-  // The plugin GUIs main lists from the app's own server; `PluginGuisChanged` brings each change.
-  Rpc.make("PluginGuis", { success: PluginGuis }),
   Rpc.make("PluginList", { success: Schema.Array(PluginInstalled) }),
   Rpc.make("PluginEnable", { payload: { id }, error: PluginFailure }),
   Rpc.make("PluginDisable", { payload: { id }, error: PluginFailure }),

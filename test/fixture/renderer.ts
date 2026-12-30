@@ -128,7 +128,6 @@ export async function rendererFixture(url: string, storage?: StateStore, main?: 
           PluginEnable: () => Effect.void,
           PluginDisable: () => Effect.void,
           PluginReload: () => Effect.void,
-          PluginGuis: () => Effect.succeed({ plugins: [], reserved: [] }),
         }),
     eventHandlers,
   )

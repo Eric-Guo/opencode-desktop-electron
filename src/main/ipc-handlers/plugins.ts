@@ -44,7 +44,6 @@ export const pluginHandlers = PluginRpcs.toLayer(
       PluginMenubarItem: ({ id }, context) => Effect.sync(() => plugins.loaded()?.runMenubarItem(caller(context), id)),
       PluginMenubarItems: () => Effect.sync(() => plugins.loaded()?.listMenubarItems() ?? []),
       PluginConfigure: ({ servers }, context) => Effect.sync(() => plugins.configure(caller(context), servers)),
-      PluginGuis: () => Effect.promise(() => plugins.host().then((host) => host.pluginGuis())),
       PluginList: () => Effect.promise(() => plugins.host().then((host) => host.list())),
       PluginEnable: ({ id }) => manage((host) => host.enable(id)),
       PluginDisable: ({ id }) => manage((host) => host.disable(id)),

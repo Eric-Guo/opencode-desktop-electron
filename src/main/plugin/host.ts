@@ -1,14 +1,7 @@
 import { app, BrowserWindow } from "electron"
 import { sameLoopbackServer } from "@opencode/app/loopback"
 import { builtins } from "@opencode/gui-plugins/main"
-import {
-  pluginIdAvailable,
-  runsOn,
-  shipsPluginGui,
-  type BridgeMenubarItem,
-  type Entry,
-  type Scope,
-} from "@opencode/plugin/gui/host"
+import { runsOn, unavailableClient, type BridgeMenubarItem, type Entry, type Scope } from "@opencode/plugin/gui/host"
 import {
   MenubarItem,
   type Plugin,
@@ -26,21 +19,18 @@ import {
   type MainContext,
   type OS,
   type Params,
-  type PluginOptions,
   type Registry,
   type ServerEndpoint,
   type ServerEndpoints,
   type Windows,
 } from "@opencode/plugin/gui/main"
 import type { BuiltinCatalog, BuiltinMainContext, Lifecycle } from "@opencode/plugin/gui/builtin"
-import type { OpenCodeClient, PluginElectronBundle } from "@opencode/client"
 import { Exit, Match, Predicate, Schema } from "effect"
 import type { PluginEndpoint, PluginInstalled } from "../../shared/ipc-rpc/plugins"
 import {
   PluginAvailable,
   PluginEvent,
   PluginMenubarItemsChanged,
-  PluginGuisChanged,
   PluginState,
   PluginsChanged,
   type DesktopEvent,
@@ -59,21 +49,24 @@ import {
 import { SidecarCredentials } from "../service/sidecar-credentials"
 import type { Database } from "../storage/database"
 import type { StateStore } from "../storage/state"
-import { getLastFocusedWindow, getMainWindows, getPrimaryWebContents, getRendererWindows, onMainWindow, onRendererWindow } from "../windows"
+import {
+  getLastFocusedWindow,
+  getMainWindows,
+  getPrimaryWebContents,
+  getRendererWindows,
+  onMainWindow,
+  onRendererWindow,
+} from "../windows"
 import { PluginError } from "./error"
 import { createLifecycle, type ErrorLog, type Instance, type Revision } from "./lifecycle"
 import { createManager } from "./manager"
 import {
   createHostState,
-  isCurrentHostWatch,
-  sameHostEndpoint,
   selectCatalogMessages,
   transitionHost,
   type HostCommand,
-  type HostEndpoint,
   type HostEvent,
 } from "./host-machine"
-import { evaluateMain } from "./module"
 import { getStore } from "../storage/store"
 import { createStorage } from "./storage"
 import { createEmbeds } from "./embeds"
@@ -83,67 +76,6 @@ export type PluginHost = ReturnType<typeof createHost>
 type Loaded = {
   readonly setup: Plugin.MainSetup
   readonly i18n?: BuiltinCatalog
-  /** A plugin's options from `opencode.json`; built-ins have none. */
-  readonly options?: PluginOptions
-  /** The client of the server that runs a plugin, read each time; built-ins have none. */
-  readonly client?: () => OpenCodeClient | undefined
-}
-
-/**
- * A plugin's `./gui-experimental` bundle as main read it, evaluated once per revision; a failed evaluation fails its
- * activation.
- */
-type ListedPlugin = {
-  readonly bundle: PluginElectronBundle
-  readonly loaded:
-    | { readonly ok: true; readonly value: Awaited<ReturnType<typeof evaluateMain>> }
-    | { readonly ok: false; readonly cause: unknown }
-}
-
-/**
- * What main keeps of the plugin listing besides the plugins: the ids a built-in claims, and the plugins with a server
- * part and those that export `./tui` (Extensions › Plugins tags those parts).
- */
-type Inventory = {
-  reserved: readonly string[]
-  server: ReadonlySet<string>
-  tui: ReadonlySet<string>
-  /** Plugins whose `os` leaves out this system: listed in Extensions › Plugins, never run. */
-  unsupported: ReadonlySet<string>
-  /**
-   * New plugins whose bundle main could not read, with why: listed in Extensions › Plugins until a listing reads them.
-   */
-  unreadable: ReadonlyMap<string, string>
-}
-
-/** One listing of the app's own server, applied only while it is the current one. */
-type Listing = {
-  readonly plugins: ReadonlyMap<string, ListedPlugin>
-  readonly reserved: readonly string[]
-  readonly parts: Pick<Inventory, "server" | "tui" | "unsupported" | "unreadable">
-  /** Bundles this listing found to run only on other systems, by id, at their revision. */
-  readonly skipped: ReadonlyMap<string, string>
-}
-
-const loadClient = () => import("@opencode/client")
-
-/** The client of the app's own server, made once the client module loaded and again when the endpoint changes. */
-type SidecarClient = {
-  module?: Awaited<ReturnType<typeof loadClient>>
-  active?: { readonly endpoint: HostEndpoint; readonly client: OpenCodeClient }
-  /** The client plugins read while the server is unreachable. */
-  unavailable?: OpenCodeClient
-}
-
-/** What following the app's own server holds open: its credential subscription, stream, listing and timers. */
-type HostResources = {
-  unfollow?: () => void
-  watch?: AbortController
-  watchTimer?: ReturnType<typeof setTimeout>
-  list?: AbortController
-  listTimer?: ReturnType<typeof setTimeout>
-  /** Each plugin instance's catalog load timeout. */
-  readonly catalogTimers: Map<Instance, ReturnType<typeof setTimeout>>
 }
 
 /** An Ipc method with its spec erased: Ipcs of every spec share one table, and `call` runs the spec's codecs. */
@@ -222,20 +154,6 @@ export function createHost(input: {
   )
 
   const embeds = createEmbeds()
-  // Plugins on the app's own server that ship a `./gui-experimental` bundle, each at the bundle main last read and
-  // runs. Main alone lists and reads them, from that server first-hand; windows load what main sends.
-  const plugins = new Map<string, ListedPlugin>()
-
-  const inventory: Inventory = {
-    reserved: [],
-    server: new Set(),
-    tui: new Set(),
-    unsupported: new Set(),
-    unreadable: new Map(),
-  }
-
-  // The revision of each bundle that runs only on other systems, so a listing does not evaluate it again.
-  const skipped = new Map<string, string>()
   const entries = new Map<string, Contribution>()
   const ipcs = new Map<string, Provider>()
   const closed = new Set<(win: BrowserWindow) => void>()
@@ -376,82 +294,24 @@ export function createHost(input: {
 
   const loader = (id: string): (() => Promise<Revision>) | undefined => {
     const builtin = local.find((definition) => definition.id === id)
+    const main = builtin?.mainEntry
 
-    if (builtin) {
-      const main = builtin.mainEntry
+    if (!main) return undefined
 
-      if (!main) return undefined
-
-      return () =>
-        main().then((module) =>
-          // SAFETY: a built-in's main entry exports a `Plugin.MainSetup`, whose context this host builds.
-          prepare(id, { setup: module.default as Plugin.MainSetup, i18n: builtin.i18n }),
-        )
-    }
-
-    const plugin = plugins.get(id)
-
-    if (!plugin) return undefined
-
-    return async () => {
-      if (!plugin.loaded.ok) throw plugin.loaded.cause
-
-      return prepare(id, { ...plugin.loaded.value, options: plugin.bundle.options, client: sidecarClient })
-    }
+    return () =>
+      main().then((module) =>
+        // SAFETY: a bundled main entry exports a Plugin.MainSetup and receives the host's context.
+        prepare(id, { setup: module.default as Plugin.MainSetup, i18n: builtin.i18n }),
+      )
   }
 
-  // The client of the app's own server, with the credential only main holds; a new one when its endpoint changes.
-  const sidecar: SidecarClient = {}
-
-  // The client a plugin reads while the app's own server is unreachable: every call rejects. Plugins from the config load
-  // after the client module, so it is there for them; built-ins never read it.
-  const unavailableClient = () => {
-    if (!sidecar.module) throw new Error("The app's own server is unavailable")
-
-    return (sidecar.unavailable ??= sidecar.module.OpenCode.make({
-      baseUrl: "http://unavailable.invalid/",
-      // SAFETY: the promise client only invokes fetch; Bun's ambient preconnect extension is never used.
-      fetch: ((_input, _init) => Promise.reject(new Error("The app's own server is unavailable"))) as typeof fetch,
-    }))
-  }
-
-  const loadModule = async () => (sidecar.module ??= await loadClient())
-
-  const sidecarEndpoint = (): HostEndpoint | undefined => {
-    const credentials = SidecarCredentials.get()
-
-    if (!credentials) return undefined
-
-    return { url: credentials.url, authorization: SidecarCredentials.authorization(credentials, credentials.url) }
-  }
-
-  const clientFor = (module: NonNullable<SidecarClient["module"]>, endpoint: HostEndpoint) => {
-    if (sidecar.active && sameHostEndpoint(sidecar.active.endpoint, endpoint)) return sidecar.active.client
-    const headers: Record<string, string> = endpoint.authorization ? { authorization: endpoint.authorization } : {}
-    const client = module.OpenCode.make({ baseUrl: endpoint.url, headers })
-    sidecar.active = { endpoint, client }
-
-    return client
-  }
-
-  const sidecarClient = () => {
-    const endpoint = sidecarEndpoint()
-
-    if (!endpoint || !sidecar.module) return undefined
-
-    return clientFor(sidecar.module, endpoint)
-  }
-
-  // Follows the app's own server, as the TUI does: lists its plugins on each connection and each `plugin.updated`.
-  // Every connection and reconnect of the server starts a new follow, so a new endpoint is followed at once.
-  let following = createHostState<Instance>(nativeLocale())
-  const resources: HostResources = { catalogTimers: new Map() }
-
+  let state = createHostState<Instance>(nativeLocale())
+  const catalogTimers = new Map<Instance, ReturnType<typeof setTimeout>>()
   const quitting = () => isQuitting(input.appState())
 
-  const dispatch = (event: HostEvent<Listing, Instance>) => {
-    const next = transitionHost(following, event)
-    following = next.state
+  const dispatch = (event: HostEvent<Instance>) => {
+    const next = transitionHost(state, event)
+    state = next.state
     // Each command runs on its own, so one that throws cannot keep the rest from running.
     next.commands.forEach((command) =>
       Promise.try(() => perform(command)).catch((cause: unknown) =>
@@ -460,51 +320,8 @@ export function createHost(input: {
     )
   }
 
-  const perform = (command: HostCommand<Listing, Instance>) => {
+  const perform = (command: HostCommand<Instance>) => {
     switch (command.type) {
-      case "subscribe-credentials":
-        resources.unfollow = SidecarCredentials.onChange(() =>
-          dispatch({ type: "endpoint.changed", endpoint: sidecarEndpoint(), quitting: quitting() }),
-        )
-
-        return
-      case "unsubscribe-credentials":
-        resources.unfollow?.()
-        resources.unfollow = undefined
-
-        return
-      case "start-watch":
-        return void watchPlugins(command.attempt, command.endpoint)
-      case "schedule-watch-retry":
-        clearTimeout(resources.watchTimer)
-        resources.watchTimer = setTimeout(
-          () => dispatch({ type: "watch.retry-due", attempt: command.attempt, quitting: quitting() }),
-          command.delayMs,
-        )
-
-        return
-      case "cancel-watch":
-        resources.watch?.abort()
-        resources.watch = undefined
-        clearTimeout(resources.watchTimer)
-        resources.watchTimer = undefined
-
-        return
-      case "start-list":
-        return void listPlugins(command.attempt, command.endpoint, command.timeoutMs)
-      case "cancel-list":
-        resources.list?.abort()
-        resources.list = undefined
-        clearTimeout(resources.listTimer)
-        resources.listTimer = undefined
-
-        return
-      case "apply-listing":
-        command.listing.skipped.forEach((revision, id) => skipped.set(id, revision))
-
-        return applyPlugins(command.listing.plugins, command.listing.reserved, command.listing.parts)
-      case "log-list-error":
-        return input.log("plugin listing failed", { cause: String(command.cause) })
       case "queue-menubar":
         return queueMicrotask(() => dispatch({ type: "menubar.flushed", quitting: quitting() }))
       case "publish-menubar":
@@ -514,8 +331,8 @@ export function createHost(input: {
       case "load-catalog": {
         const owner = command.owner
         const attempt = command.attempt
-        clearTimeout(resources.catalogTimers.get(owner))
-        resources.catalogTimers.set(
+        clearTimeout(catalogTimers.get(owner))
+        catalogTimers.set(
           owner,
           setTimeout(() => dispatch({ type: "catalog.timed-out", owner, attempt }), command.timeoutMs),
         )
@@ -527,187 +344,14 @@ export function createHost(input: {
       }
 
       case "cancel-catalog-timer":
-        clearTimeout(resources.catalogTimers.get(command.owner))
-        resources.catalogTimers.delete(command.owner)
+        clearTimeout(catalogTimers.get(command.owner))
+        catalogTimers.delete(command.owner)
 
         return
       case "resolve-catalog-ready":
         return command.replies.forEach((reply) => reply())
     }
   }
-
-  // Reads the server's event stream until it ends or the machine cancels it; an ended stream retries after a pause.
-  const watchPlugins = async (attempt: number, endpoint: HostEndpoint) => {
-    resources.watch?.abort()
-    const controller = new AbortController()
-    resources.watch = controller
-
-    const module = await loadModule().catch((cause: unknown) => {
-      input.log("plugin watch failed", { cause: String(cause) })
-    })
-
-    if (module && !controller.signal.aborted && isCurrentHostWatch(following, attempt))
-      await readEvents(clientFor(module, endpoint), attempt, controller.signal).catch(() => undefined)
-
-    if (!controller.signal.aborted) dispatch({ type: "watch.ended", attempt, quitting: quitting() })
-  }
-
-  const readEvents = async (client: OpenCodeClient, attempt: number, signal: AbortSignal) => {
-    for await (const event of client.event.subscribe({ signal }))
-      if (event.type === "plugin.updated" || event.type === "server.connected")
-        dispatch({ type: "relist.requested", watchAttempt: attempt, quitting: quitting() })
-  }
-
-  // Lists the plugins once, bounded by a timeout; the machine applies the result only while this listing is current.
-  const listPlugins = async (attempt: number, endpoint: HostEndpoint, timeoutMs: number) => {
-    resources.list?.abort()
-    clearTimeout(resources.listTimer)
-    const controller = new AbortController()
-    resources.list = controller
-    resources.listTimer = setTimeout(
-      () => dispatch({ type: "list.timed-out", attempt, quitting: quitting() }),
-      timeoutMs,
-    )
-
-    const event = await readListing(endpoint, controller.signal).then(
-      (listing): HostEvent<Listing, Instance> => ({ type: "list.succeeded", attempt, listing, quitting: quitting() }),
-      (cause: unknown): HostEvent<Listing, Instance> => ({ type: "list.failed", attempt, cause, quitting: quitting() }),
-    )
-
-    // Cancelled or timed out: the machine already moved on.
-    if (controller.signal.aborted) return
-    clearTimeout(resources.listTimer)
-    resources.list = undefined
-    resources.listTimer = undefined
-    dispatch(event)
-  }
-
-  // Lists the plugins on the app's own server that ship a `./gui-experimental` bundle and reads each bundle there. A
-  // listing that fails is logged and keeps what main runs.
-  const readListing = async (endpoint: HostEndpoint, signal: AbortSignal): Promise<Listing> => {
-    const client = clientFor(await loadModule(), endpoint)
-    const listed = (await client.plugin.list(undefined, { signal })).data
-
-    const shipped = listed.filter(shipsPluginGui)
-    const reserved = shipped.flatMap((plugin) => (pluginIdAvailable(plugin.id, definitions) ? [] : [plugin.id]))
-
-    const parts = {
-      server: new Set(shipped.flatMap((plugin) => (plugin.features.server ? [plugin.id] : []))),
-      tui: new Set(shipped.flatMap((plugin) => (plugin.features.tui ? [plugin.id] : []))),
-      unsupported: new Set<string>(),
-      unreadable: new Map<string, string>(),
-    }
-
-    const found = new Map<string, string>()
-
-    const read = await Promise.all(
-      shipped
-        .filter((plugin) => !reserved.includes(plugin.id))
-        .map((plugin) => readPlugin(client, plugin.id, { ...parts, skipped: found }, signal)),
-    )
-
-    return { plugins: new Map(read.flatMap((entry) => (entry ? [entry] : []))), reserved, parts, skipped: found }
-  }
-
-  // Reads a plugin's bundle and evaluates each new revision once. A read that fails is logged and keeps the bundle
-  // main runs, or lists a new plugin with the failure until the next change; a plugin limited to other systems is left
-  // out.
-  const readPlugin = async (
-    client: OpenCodeClient,
-    id: string,
-    parts: {
-      readonly unsupported: Set<string>
-      readonly unreadable: Map<string, string>
-      readonly skipped: Map<string, string>
-    },
-    signal: AbortSignal,
-  ) => {
-    const previous = plugins.get(id)
-
-    const bundle = await client.experimental.plugin.electron({ id }, { signal }).then(
-      (result) => result.data,
-      (cause: unknown) => {
-        if (signal.aborted) return
-        input.log("plugin bundle read failed", { id, cause: String(cause) })
-
-        if (!previous) parts.unreadable.set(id, cause instanceof Error ? cause.message : String(cause))
-      },
-    )
-
-    if (!bundle) return previous && ([id, previous] as const)
-
-    if (previous?.bundle.revision === bundle.revision) return [id, previous] as const
-
-    if (skipped.get(id) === bundle.revision) return void parts.unsupported.add(id)
-
-    // A listing that was cancelled, timed out or outlived the app evaluates nothing more.
-    if (signal.aborted || quitting()) return undefined
-
-    const loaded = await evaluateMain(bundle.code).then(
-      (value) => ({ ok: true as const, value }),
-      (cause: unknown) => ({ ok: false as const, cause }),
-    )
-
-    if (!loaded.ok || runsOn(loaded.value, os)) return [id, { bundle, loaded }] as const
-    parts.skipped.set(id, bundle.revision)
-
-    return void parts.unsupported.add(id)
-  }
-
-  // Starts, reloads and stops plugins' `main` setups to match a listing, and sends windows the new set: a new bundle
-  // revision reloads its plugin.
-  const applyPlugins = (
-    next: ReadonlyMap<string, ListedPlugin>,
-    reserved: readonly string[],
-    parts: Pick<Inventory, "server" | "tui" | "unsupported" | "unreadable">,
-  ) => {
-    const removed = [...plugins.keys()].filter((id) => !next.has(id))
-
-    const changes = [...next].flatMap(([id, plugin]) => {
-      const previous = plugins.get(id)
-
-      if (previous === plugin) return []
-
-      return [{ id, plugin, previous }]
-    })
-
-    if (
-      removed.length === 0 &&
-      changes.length === 0 &&
-      reserved.join("\n") === inventory.reserved.join("\n") &&
-      [...parts.server].join("\n") === [...inventory.server].join("\n") &&
-      [...parts.tui].join("\n") === [...inventory.tui].join("\n") &&
-      [...parts.unsupported].join("\n") === [...inventory.unsupported].join("\n") &&
-      [...parts.unreadable].join("\n") === [...inventory.unreadable].join("\n")
-    )
-      return
-    removed.forEach((id) => plugins.delete(id))
-    changes.forEach((change) => plugins.set(change.id, change.plugin))
-    inventory.reserved = reserved
-    inventory.server = parts.server
-    inventory.tui = parts.tui
-    inventory.unsupported = parts.unsupported
-    inventory.unreadable = parts.unreadable
-    changed()
-    broadcast(new PluginGuisChanged(pluginGuis()))
-    removed.forEach((id) => void lifecycle.deactivate(id, () => lifecycle.forget(id)))
-    changes.forEach((change) => {
-      if (!change.previous) return void lifecycle.activate(change.id)
-
-      if (manager.enabled(change.id)) void lifecycle.reload(change.id)
-    })
-  }
-
-  // What every window loads: the plugins main runs, and the ids a built-in claims.
-  const pluginGuis = () => ({
-    plugins: [...plugins].map(([id, plugin]) => ({
-      id,
-      revision: plugin.bundle.revision,
-      code: plugin.bundle.code,
-      options: plugin.bundle.options,
-    })),
-    reserved: inventory.reserved,
-  })
 
   /** A loaded revision of the plugin's main code; each instance of it gets its own setup context. */
   const prepare =
@@ -757,7 +401,7 @@ export function createHost(input: {
 
     function provide<S extends IpcSpec>(token: Ipc<S>, impl: IpcImpl<S>): IpcProvider<S>
     function provide(token: Ipc, impl: IpcImpl<IpcSpec>): IpcProvider<IpcSpec> {
-      // Plugin bundles are plain JavaScript: a contract token here has no spec to serve.
+      // Only IPC tokens have a schema the main process can serve.
       if (token.kind !== "ipc") throw new Error("Contracts are provided by a plugin's renderer entry")
 
       const ipc = token.id
@@ -829,13 +473,12 @@ export function createHost(input: {
       }
     }
 
-    const builtin = definitions.some((definition) => definition.id === id)
-    const storage = () => (created.storage ??= createStorage(input.state, getStore, id, builtin))
+    const storage = () => (created.storage ??= createStorage(input.state, getStore, id, true))
 
     // Every plugin's context has the members only built-ins use, which `builtinMainContext` reads.
     const context: BuiltinMainContext = {
       managedRemote:
-        builtin && process.env.SIGMA_LITE_ROOT !== undefined
+        process.env.SIGMA_LITE_ROOT !== undefined
           ? async (method) => {
               const { managedConnection } = await import("../lifecycle/employee")
 
@@ -843,9 +486,9 @@ export function createHost(input: {
             }
           : undefined,
       id,
-      options: loaded.options ?? {},
+      options: {},
       get client() {
-        return loaded.client?.() ?? unavailableClient()
+        return unavailableClient()
       },
       signal,
       onCleanup: (fn) => void instance.scope.addFinalizer(fn),
@@ -901,10 +544,10 @@ export function createHost(input: {
       list,
       provide,
       t: (key: string, params?: Params) =>
-        formatNativeTemplate(selectCatalogMessages(following, instance)[key] ?? nativeMessage(key) ?? key, params),
+        formatNativeTemplate(selectCatalogMessages(state, instance)[key] ?? nativeMessage(key) ?? key, params),
       plural: (key: string, count: number, params?: Params) => {
         const category = nativePluralCategory(count)
-        const messages = selectCatalogMessages(following, instance)
+        const messages = selectCatalogMessages(state, instance)
 
         const template =
           messages[`${key}.${category}`] ??
@@ -927,43 +570,15 @@ export function createHost(input: {
     }
   }
 
-  const known = (id: string) => local.some((definition) => definition.id === id) || plugins.has(id)
+  const known = (id: string) => local.some((definition) => definition.id === id)
 
-  const installed = (): PluginInstalled[] => [
-    ...local.map((definition) => ({
+  const installed = (): PluginInstalled[] =>
+    local.map((definition) => ({
       id: definition.id,
       builtin: true,
       enabled: manager.enabled(definition.id),
       ...failure(lifecycle.failure(definition.id)),
-    })),
-
-    ...[...plugins.keys()].map((id) => ({
-      id,
-      builtin: false,
-      enabled: manager.enabled(id),
-      server: inventory.server.has(id),
-      tui: inventory.tui.has(id),
-      ...failure(lifecycle.failure(id)),
-    })),
-
-    ...[...inventory.unsupported].map((id) => ({
-      id,
-      builtin: false,
-      enabled: manager.enabled(id),
-      server: inventory.server.has(id),
-      tui: inventory.tui.has(id),
-      unsupported: true,
-    })),
-
-    ...[...inventory.unreadable].map(([id, error]) => ({
-      id,
-      builtin: false,
-      enabled: manager.enabled(id),
-      server: inventory.server.has(id),
-      tui: inventory.tui.has(id),
-      error,
-    })),
-  ]
+    }))
 
   const wire = (win: BrowserWindow, main: boolean) => {
     const window = win.id
@@ -1004,38 +619,27 @@ export function createHost(input: {
     })),
   )
 
-  // Plugins listed from the server before a stop are known already; the listing that follows reconciles the rest.
-  const activateAll = () =>
-    Promise.all([...local.map((definition) => definition.id), ...plugins.keys()].map((id) => lifecycle.activate(id)))
+  const activateAll = async () => {
+    await Promise.all(local.map((definition) => lifecycle.activate(definition.id)))
+  }
 
   return {
-    /**
-     * Activates every enabled main plugin, then follows the app's own server for plugin GUIs. The app calls this once
-     * its first window is up.
-     */
-    async start() {
-      dispatch({ type: "started", endpoint: sidecarEndpoint(), quitting: quitting() })
-      await activateAll()
-    },
-    /** Starts again what `stop` stopped, once a restart handoff failed. */
+    start: activateAll,
+    /** Refresh the menu and reactivate plugins after a failed restart handoff. */
     async resume() {
-      dispatch({ type: "resumed", endpoint: sidecarEndpoint(), quitting: quitting() })
+      scheduleMenubar()
       await activateAll()
     },
-    /** Stops every main plugin but one a restart handoff keeps, and the follow of the server; awaits their cleanups. */
     async stop() {
-      dispatch({ type: "stopped" })
       await lifecycle.stop()
     },
     /** Activates the plugin whose id the Ipc's id names, ahead of `start`. */
     demand(ipc: string) {
       if (ipcs.has(ipc)) return
 
-      const id = [...local.map((definition) => definition.id), ...plugins.keys()].find(
-        (id) => ipc === id || ipc.startsWith(`${id}.`),
-      )
+      const entry = local.find((definition) => ipc === definition.id || ipc.startsWith(`${definition.id}.`))
 
-      if (id) void lifecycle.activate(id)
+      if (entry) void lifecycle.activate(entry.id)
     },
     snapshot(ipc: string, window: number) {
       const provider = ipcs.get(ipc)
@@ -1110,18 +714,12 @@ export function createHost(input: {
       lifecycle.forget(id)
       changed()
     },
-    /**
-     * Reloads a plugin. A reload that fails keeps the last good revision running. A plugin reruns the bundle main
-     * last read; a new bundle arrives through the listing.
-     */
+    /** A failed reload keeps the last good revision running. */
     async reload(id: string) {
       if (!known(id)) throw new PluginError("notFound")
       await lifecycle.reload(id)
       changed()
     },
-
-    /** The plugin GUIs main runs, which windows load; `PluginGuisChanged` brings each change. */
-    pluginGuis,
   }
 }
 
@@ -1129,7 +727,6 @@ function read(entry: Contribution) {
   return isGetter(entry.value) ? entry.value() : entry.value
 }
 
-// Plugin bundles are plain JavaScript: these check the shapes the SDK types promise before the host relies on them.
 function isGetter(value: Item): value is () => Item {
   return Predicate.isFunction(value)
 }
