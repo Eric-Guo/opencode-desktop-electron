@@ -40,6 +40,7 @@ import { sigmaService } from "../../shared/sigma.mjs"
 import { accountDesktop, accountProfile } from "./account-profile"
 import { openDatabase } from "../storage/database"
 import { createStateStore } from "../storage/state"
+import { windowsLaunch } from "./windows-launch"
 import { managedProxy } from "./managed-proxy"
 import { managedRuntime, type Runtime } from "./managed-runtime"
 
@@ -286,7 +287,7 @@ export async function attach(
   const contender = (runtime: Runtime, environment: Record<string, string>) => {
     mkdirSync(path.dirname(owner.lease), { recursive: true, mode: 0o700 })
 
-    return spawnServiceContender(runtime.adapter, ["serve", owner.lease, runtime.binary], {
+    const env = {
       ...Object.fromEntries(Object.keys(process.env).map((key) => [key, undefined])),
       ...environment,
       // location.get defaults to the service home. Keep 7777's existing
@@ -306,7 +307,12 @@ export async function attach(
       OPENCODE_DISABLE_EMBEDDED_WEB_UI: "true",
       SIGMA_LITE_ROOT: root,
       SIGMA_LITE_ENROLLMENT: owner.id,
-    })
+    }
+
+    const args = ["serve", owner.lease, runtime.binary]
+    const attempt = spawnServiceContender(runtime.adapter, args, env, windows ? "pipe" : "ignore")
+
+    return { ...attempt, launched: windows ? windowsLaunch(attempt.child.stdout) : undefined }
   }
 
   const attempts: ReturnType<typeof contender>[] = []
@@ -374,9 +380,14 @@ export async function attach(
         )
 
         if (connection) {
-          // Only the winning contender launched this environment. macOS execs
-          // the service in place. The Windows lease helper waits for its child.
-          const started = attempt && (windows ? !attempt.exited() : attempt.child.pid === info.pid)
+          // macOS execs in place. On Windows the lease helper starts a separate child.
+          const started = attempt?.launched ? await attempt.launched(info) : !windows && attempt?.child.pid === info.pid
+
+          if (windows && !binding()) {
+            connection.close()
+            throw new VerificationError("owner")
+          }
+
           proxy.applied(started ? "started" : "joined")
 
           return {
