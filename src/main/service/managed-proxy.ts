@@ -8,6 +8,7 @@ import type { StateStore } from "../storage/state"
 // Electron and Lite elect the service before the desktop's network layer starts.
 export async function managedProxy(state: StateStore, env: NodeJS.ProcessEnv) {
   const settings = createProxySettings(state)
+  const inherited = getProxyEnvironment(settings.active, env)
 
   // Saved Manual/Direct settings win. In Default, inherited HTTP(S)/ALL routes
   // take precedence over macOS discovery. A failed lookup is not a Direct result.
@@ -18,10 +19,17 @@ export async function managedProxy(state: StateStore, env: NodeJS.ProcessEnv) {
         )
       : undefined
 
-  const resolved = getProxyEnvironment(
-    settings.active,
-    system ? { ...env, ...system, no_proxy: [env.no_proxy, system.no_proxy].join(",") } : env,
-  )
+  // A shell can export NO_PROXY alone. Use the system exclusions with system
+  // routes so launching from Finder produces the same service environment.
+  // An explicit WebSocket proxy still needs its inherited exclusions.
+  const resolved = system
+    ? getProxyEnvironment(settings.active, {
+        ...system,
+        ws_proxy: inherited.ws_proxy,
+        wss_proxy: inherited.wss_proxy,
+        NO_PROXY: inherited.ws_proxy || inherited.wss_proxy ? inherited.NO_PROXY : undefined,
+      })
+    : inherited
 
   // NO_PROXY is a set of exclusions. Keep routes (including credentials) opaque.
   const bypass = resolved.no_proxy.split(",").sort().join(",")

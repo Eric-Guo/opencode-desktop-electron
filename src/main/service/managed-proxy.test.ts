@@ -90,6 +90,37 @@ test("either launcher joins a retained owner when only bypass order and aliases 
   }
 })
 
+test.skipIf(process.platform !== "darwin")(
+  "macOS system proxy survives shell and GUI launches in either order",
+  async () => {
+    const database = openDatabase(":memory:")
+    const state = createStateStore(database.db)
+    const shell = { NO_PROXY: "shell.test", no_proxy: "lower.test" }
+
+    try {
+      for (const [first, second] of [
+        [shell, {}],
+        [{}, shell],
+      ]) {
+        const owner = await managedProxy(state, first)
+        owner.applied("started")
+        const peer = await managedProxy(state, second)
+        expect(peer.changed).toBe(false)
+        expect(peer.environment).toEqual(owner.environment)
+      }
+
+      const websocket = await managedProxy(state, { ...shell, WSS_PROXY: "http://ws.test" })
+      expect(websocket.reason).toBe("proxy-environment")
+      expect(websocket.environment.wss_proxy).toBe("http://ws.test")
+      expect(websocket.environment.no_proxy).toContain("shell.test")
+      expect(websocket.environment.no_proxy).toContain("lower.test")
+    } finally {
+      state.close()
+      database.close()
+    }
+  },
+)
+
 test("joining a concurrent winner leaves a newer setting pending", async () => {
   const database = openDatabase(":memory:")
   const state = createStateStore(database.db)
