@@ -45,6 +45,7 @@ import { managedProxy } from "./managed-proxy"
 import { managedRuntime, type Runtime } from "./managed-runtime"
 
 export { WithdrawalError } from "@opencode/thape/managed"
+export { accountDesktop } from "./account-profile"
 
 const diagnosticCodes = new Set([
   "ABORT_ERR",
@@ -85,6 +86,12 @@ export function verificationDetails(cause?: unknown) {
 }
 
 export class LegacyServiceActiveError extends Error {}
+
+export class AccountRequired extends DesktopAuthError {
+  constructor() {
+    super("rejected")
+  }
+}
 
 export function authenticationMessage(error?: Error) {
   if (error instanceof DesktopAuthError) return `desktop.auth.${error.reason}` as const
@@ -249,11 +256,14 @@ export async function attach(
 ) {
   const build = staged(directory)
 
-  if (build.packaged && existsSync(path.join(root, "../.thape-sso-bearer-api-key")))
-    throw new Error("Verify the previous desktop account in Electron")
+  if (
+    build.packaged &&
+    (existsSync(path.join(root, "../.thape-sso-bearer-api-key")) || !lstatSync(root, { throwIfNoEntry: false }))
+  )
+    throw new AccountRequired()
   const profile = accountProfile(root, build.adapter.path, build.packaged)
 
-  if (!profile) throw new DesktopAuthError("rejected")
+  if (!profile) throw build.packaged ? new AccountRequired() : new DesktopAuthError("rejected")
   const owner = profile.owner
   const token = credential(build.adapter.path, "read", owner.id)
 
