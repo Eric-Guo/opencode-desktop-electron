@@ -1,7 +1,6 @@
 import { dialog } from "electron"
 import { execFile, spawn, type ChildProcess } from "node:child_process"
-import { homedir } from "node:os"
-import path from "node:path"
+import { liteCommands } from "./lite-commands"
 import type { MenubarEntry } from "./menu"
 import { nativeT } from "./translations"
 
@@ -9,21 +8,7 @@ export function createLiteMenuItem(current: () => boolean, root: string): () => 
   // Cover the startup interval before Rune has a window to activate.
   let launcher: ChildProcess | undefined
   const windows = process.platform === "win32"
-  const directory = path.join(process.resourcesPath, "sigma-lite")
-  const adapter = path.join(directory, windows ? "sigma-windows.exe" : "sigma-mac")
-
-  const env = windows
-    ? {
-        SystemRoot: process.env.SystemRoot,
-        PATH: process.env.SystemRoot && path.join(process.env.SystemRoot, "System32"),
-        HOME: homedir(),
-        USERPROFILE: homedir(),
-        APPDATA: process.env.APPDATA,
-        LOCALAPPDATA: process.env.LOCALAPPDATA,
-        TEMP: process.env.TEMP,
-        TMP: process.env.TMP,
-      }
-    : { HOME: homedir(), PATH: "/usr/bin:/bin:/usr/sbin:/sbin" }
+  const commands = liteCommands(process.resourcesPath, root, process.env)
 
   function failed() {
     if (current()) void dialog.showMessageBox({ type: "error", message: nativeT("desktop.lite.openFailed") })
@@ -36,17 +21,11 @@ export function createLiteMenuItem(current: () => boolean, root: string): () => 
   }
 
   function launch() {
-    // Invoke the same bundled supervisor as the Windows shortcut, without a shell or console.
-    const file = windows
-      ? path.join(directory, "node.exe")
-      : path.join(process.resourcesPath, "SigmaAgents Lite.command")
-
-    const args = windows ? [path.join(directory, "sigma-lite.mjs"), root] : []
-    launcher = spawn(file, args, {
+    launcher = spawn(commands.launch.file, commands.launch.args, {
       detached: true,
       windowsHide: true,
       stdio: "ignore",
-      env,
+      env: commands.launch.env,
     })
     launcher.once("error", () => finished(null))
     launcher.once("exit", finished)
@@ -63,7 +42,8 @@ export function createLiteMenuItem(current: () => boolean, root: string): () => 
       if (!current()) return
 
       // Lite can start independently or remain open across an Electron restart.
-      execFile(adapter, ["focus-lite"], { env, timeout: 3000, windowsHide: true }, (error, output) => {
+      const options = { env: commands.focus.env, timeout: 3000, windowsHide: true }
+      execFile(commands.focus.file, ["focus-lite"], options, (error, output) => {
         if (!current()) return
 
         if (error) return failed()

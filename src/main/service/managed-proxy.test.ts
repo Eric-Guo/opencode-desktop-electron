@@ -1,4 +1,6 @@
 import { expect, test } from "bun:test"
+import path from "node:path"
+import { liteCommands } from "../native/lite-commands"
 import { createProxySettings } from "../proxy-settings"
 import { openDatabase } from "../storage/database"
 import { createStateStore } from "../storage/state"
@@ -57,6 +59,37 @@ test("managed launch applies only proxy variables and recognizes a retained serv
     const direct = await managedProxy(state, env)
     expect(direct.environment.HTTPS_PROXY).toBe("")
     expect(direct.environment.NO_PROXY).toContain("*")
+  } finally {
+    state.close()
+    database.close()
+  }
+})
+
+test("the Full menu launches Lite with the same proxy routes without forwarding the rest of the environment", async () => {
+  const database = openDatabase(":memory:")
+  const state = createStateStore(database.db)
+  const env = {
+    HTTPS_PROXY: "http://launch.test:8100",
+    all_proxy: "socks5://fallback.test:8110",
+    NO_PROXY: "internal.test",
+    no_proxy: "local.test",
+    NODE_OPTIONS: "--inspect",
+    THAPE_SSO_BEARER_API_KEY: "private",
+  }
+
+  try {
+    const owner = await managedProxy(state, env)
+    owner.applied("started")
+    const commands = liteCommands("resources", "managed", env)
+    const peer = await managedProxy(state, commands.launch.env)
+    expect(peer.reason).toBeUndefined()
+    expect(peer.environment).toEqual(owner.environment)
+    expect(commands.launch.args).toEqual([path.join("resources", "sigma-lite", "sigma-lite.mjs"), "managed"])
+    expect(commands.focus.env).not.toHaveProperty("HTTPS_PROXY")
+    for (const command of [commands.focus, commands.launch]) {
+      expect(command.env).not.toHaveProperty("NODE_OPTIONS")
+      expect(command.env).not.toHaveProperty("THAPE_SSO_BEARER_API_KEY")
+    }
   } finally {
     state.close()
     database.close()
