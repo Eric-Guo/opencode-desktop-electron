@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { transition } from "./account-machine"
+import { startupAction, transition } from "./account-machine"
 
 test("the first retirement owns the outcome while a pending credential write drains", () => {
   const pending = Promise.resolve()
@@ -11,4 +11,16 @@ test("the first retirement owns the outcome while a pending credential write dra
 
   for (const event of [{ type: "begin", pending }, { type: "settled" }, { type: "retire" }] as const)
     expect(transition(locked, event)).toBe(locked)
+})
+
+test("only explicit Retry repeats enrollment under the waiting Lite caller", () => {
+  for (const [choice, lite, full] of [
+    [0, "retry", "relaunch"],
+    [1, "quit", "quit"],
+    [2, "logout", "logout"],
+    [-1, "quit", "quit"],
+  ] as const) {
+    expect(startupAction(choice, true)).toBe(lite)
+    expect(startupAction(choice, false)).toBe(full)
+  }
 })

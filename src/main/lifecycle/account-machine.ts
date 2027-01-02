@@ -13,3 +13,15 @@ export function transition(state: State, event: Event): State {
 
   return state
 }
+
+// Only "ready" permits the waiting launcher to reselect and validate the
+// active enrollment. No other exit (including a generic 78) requests login.
+export const enrollmentExit = { ready: 0, cancelled: 2, busy: 75, failed: 78 } as const
+
+export function startupAction(response: number, lite: boolean) {
+  if (response === 0) return lite ? "retry" : "relaunch"
+
+  if (response === 2) return "logout"
+
+  return "quit"
+}

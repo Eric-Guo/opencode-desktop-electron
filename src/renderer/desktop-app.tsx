@@ -353,15 +353,17 @@ function useLogin(onExit: () => void, onCancel?: () => void) {
           throw error
         })
 
-      void dialog.show(() => (
-        <DialogUserLogin
-          onLogin={onLogin}
-          onExit={onExit}
-          onCancel={onCancel}
-          managed={window.electron.bootstrap.id === "enrollment" || window.electron.bootstrap.managed}
-          onSignOut={window.electron.signOut}
-        />
-      ))
+      void dialog.show(
+        () => (
+          <DialogUserLogin
+            onLogin={onLogin}
+            onExit={onExit}
+            managed={window.electron.bootstrap.id === "enrollment" || window.electron.bootstrap.managed}
+            onSignOut={window.electron.signOut}
+          />
+        ),
+        onCancel,
+      )
     },
   })
 }

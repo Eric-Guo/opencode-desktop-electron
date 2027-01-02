@@ -19,7 +19,7 @@ import {
 import { DesktopAuthError, desktopEmployee } from "@opencode/thape/sso"
 import { Option, Schema } from "effect"
 import { accountDesktop } from "../service/account-profile"
-import { APP_ID } from "../constants"
+import { APP_ID, liteEnrollment } from "../constants"
 import { environmentBearer } from "./environment-bearer"
 import { marks } from "./marks"
 import { signInLog, writeDiagnostic } from "./sign-in-log"
@@ -31,7 +31,7 @@ import {
   upgradeEmployee,
   verifyEntitlement,
 } from "./upgrade"
-import { transition, type State } from "./account-machine"
+import { enrollmentExit, startupAction, transition, type State } from "./account-machine"
 import { windowBootstrapArgument, type WindowBootstrap } from "../../shared/window-bootstrap"
 import {
   attach,
@@ -44,6 +44,8 @@ import {
 import { getKeepServiceRunning, syncKeepRunning } from "../service/keep-running"
 import { nativeT, setNativeTranslations } from "../native/translations"
 import { registerRendererProtocol } from "../windows/protocol"
+
+const lite = liteEnrollment(process.argv)
 
 let account: State = { status: "open" }
 
@@ -69,7 +71,8 @@ function retire() {
 
   if (previous === account) return
   connection?.close()
-  app.removeListener("before-quit", quitDuringLogin)
+
+  if (!lite) app.removeListener("before-quit", quitDuringLogin)
   BrowserWindow.getAllWindows().forEach((win) => win.destroy())
 
   return previous.status === "signing" ? previous.pending.catch(() => undefined) : Promise.resolve()
@@ -102,9 +105,9 @@ function recovery(error: unknown) {
 }
 
 function quitDuringLogin(event: Electron.Event) {
-  if (account.status !== "signing") return
+  if (!lite && account.status !== "signing") return
   event.preventDefault()
-  void retire()?.then(() => app.exit(0))
+  void retire()?.then(() => app.exit(lite ? enrollmentExit.cancelled : 0))
 }
 
 export async function signOut(root: string) {
@@ -148,17 +151,20 @@ function startupDialog(error?: Error) {
 }
 
 // No renderer, stored project or account information is available before attachment.
-export async function startupFailed(root: string, error?: Error) {
+async function startupFailed(root: string, error?: Error) {
   signInLog(root, "startup-failed")
   console.error("Managed desktop locked. Check the service build and sign-in, then reopen.")
 
   if (app.isPackaged) {
     const choice = await dialog.showMessageBox(startupDialog(error))
 
-    // Relaunch only on an explicit choice, without replaying launch links.
-    if (choice.response === 0) app.relaunch({ args: [] })
+    const action = startupAction(choice.response, lite)
 
-    if (choice.response === 2) {
+    if (action === "retry") return true
+
+    if (action === "relaunch") app.relaunch({ args: [] })
+
+    if (action === "logout") {
       try {
         logout(root, path.join(process.resourcesPath, "sigma-lite"))
       } catch {
@@ -171,7 +177,29 @@ export async function startupFailed(root: string, error?: Error) {
 // Run before registering the storage snapshot handler or restoring any window.
 export async function prepareManaged(root: string, inherited?: string) {
   setNativeTranslations(desktopStartupBundle(app.getPreferredSystemLanguages()))
-  const lite = app.isPackaged && process.argv.includes("--sigma-lite-enroll")
+  app.on("before-quit", quitDuringLogin)
+
+  // Only the sign-in outcome may end the helper, including while a
+  // cancelled credential write drains after the last window closes.
+  if (lite) app.on("window-all-closed", () => {})
+
+  // Retry stays in this process under the same lock. The caller still
+  // waits for the original process and no launch arguments are replayed.
+  for (;;) {
+    try {
+      return await startManaged(root, inherited)
+    } catch (error) {
+      if (account.status === "locked") return false
+
+      if (await startupFailed(root, error instanceof Error ? error : undefined).catch(() => false)) continue
+      app.exit(enrollmentExit.failed)
+
+      return false
+    }
+  }
+}
+
+async function startManaged(root: string, inherited?: string) {
   const desktop = app.isPackaged ? path.dirname(root) : app.getPath("userData")
 
   if (!import.meta.env.OPENCODE_DESKTOP_EXTENSION) throw new Error("Missing desktop extension")
@@ -184,15 +212,18 @@ export async function prepareManaged(root: string, inherited?: string) {
     )
       throw new Error("Invalid managed desktop profile")
 
-    // Managed service discovery precedes normal desktop initialization. Resolve the tab and service defaults once.
-    const { default: extension } = await import("#desktop-main-extension")
-    extension.environment?.({ resourcesPath: process.resourcesPath })
+    // Only Full discovers a service here. Lite's launcher resolves its own
+    // defaults after the account host exits.
+    if (!lite) {
+      const { default: extension } = await import("#desktop-main-extension")
+      extension.environment?.({ resourcesPath: process.resourcesPath })
+    }
+
     delete process.env.OPENCODE_CONFIG_DIR
 
     if (process.platform !== "win32") mkdirSync(root, { recursive: true, mode: 0o700 })
   } else if (desktop !== path.join(root, "desktop") || existsSync(legacyBearer(desktop)))
     throw new Error("Use a dedicated development profile")
-  app.on("before-quit", quitDuringLogin)
 
   const stage = app.isPackaged
     ? path.join(process.resourcesPath, "sigma-lite")
@@ -210,26 +241,13 @@ export async function prepareManaged(root: string, inherited?: string) {
     recoverPending(root, adapter)
     const current = enrollment(root, adapter)
 
-    if (app.isPackaged && (current ? existsSync(legacyBearer(desktop)) : upgradeEligible(root))) {
-      await checkPreviousService(root, homedir())
-      const pending = upgradeEmployee(root, adapter, build.service.path, request, () => account.status === "signing")
-      account = transition(account, { type: "begin", pending })
-      await pending
-        .finally(() => {
-          account = transition(account, { type: "settled" })
-        })
-        .catch((error) => {
-          if (error instanceof DesktopAuthError && (error.reason === "rejected" || error.reason === "denied"))
-            closeLegacy(root)
-          throw error
-        })
-    } else if (!current && !(await enrollFromEnvironment(root, adapter, inherited))) {
-      if (lite) {
-        app.exit(78)
+    const upgrade = app.isPackaged && (current ? existsSync(legacyBearer(desktop)) : upgradeEligible(root))
 
-        return false
-      }
+    const automatic = upgrade
+      ? await migrateEmployee(root, adapter, build.service.path, !!current)
+      : !!current || (await enrollFromEnvironment(root, adapter, inherited))
 
+    if (!automatic) {
       const login = await signIn(root, adapter)
 
       if (!login) return false
@@ -248,9 +266,10 @@ export async function prepareManaged(root: string, inherited?: string) {
     return false
   }
 
-  // The Lite supervisor attaches after this process releases the desktop lock.
+  // The waiting caller resolves the active profile again after we exit.
   if (lite) {
-    app.exit(0)
+    dismiss?.()
+    app.exit(enrollmentExit.ready)
 
     return false
   }
@@ -307,6 +326,25 @@ export async function prepareManaged(root: string, inherited?: string) {
   return { dismiss }
 }
 
+async function migrateEmployee(root: string, adapter: string, service: string, enrolled: boolean) {
+  await checkPreviousService(root, homedir())
+  const pending = upgradeEmployee(root, adapter, service, request, () => account.status === "signing")
+  account = transition(account, { type: "begin", pending })
+
+  return pending
+    .finally(() => {
+      account = transition(account, { type: "settled" })
+    })
+    .then(() => true)
+    .catch((error) => {
+      if (error instanceof DesktopAuthError && (error.reason === "rejected" || error.reason === "denied"))
+        closeLegacy(root)
+
+      if (lite && !enrolled && error instanceof DesktopAuthError && error.reason === "rejected") return false
+      throw error
+    })
+}
+
 async function enrollFromEnvironment(root: string, adapter: string, inherited?: string) {
   if (!app.isPackaged || existsSync(path.join(root, "owner"))) return false
 
@@ -323,7 +361,7 @@ async function enrollFromEnvironment(root: string, adapter: string, inherited?: 
 
   if (!token || !/^[!-~]{1,8192}$/.test(token)) return false
 
-  return saveEnrollment(root, adapter, () => verifyEmployee(root, adapter, token), eligible)
+  return saveEnrollment(root, adapter, (assertPending) => verifyEmployee(root, adapter, token, assertPending), eligible)
     .then(() => true)
     .catch((error) => {
       if (error instanceof DesktopAuthError && error.reason === "rejected") return false
@@ -353,8 +391,24 @@ function accountWindow(accountResult?: WindowBootstrap["accountResult"]) {
   contents.on("will-navigate", (event) => event.preventDefault())
   registerRendererProtocol(path.join(app.getAppPath(), "out/renderer"), contents.session.protocol)
 
-  if (accountResult) win.once("closed", () => app.exit(0))
-  void win.loadURL(url)
+  if (accountResult) win.once("closed", () => app.exit(lite ? enrollmentExit.failed : 0))
+
+  // The shortcut waits for us even if the form never becomes usable.
+  const failed = () => {
+    if (win.isDestroyed()) return
+
+    if (accountResult) return win.destroy()
+    void retire()?.then(() => app.exit(enrollmentExit.failed))
+  }
+
+  if (lite) {
+    contents.once("did-navigate", (_event, _url, status) => {
+      if (status >= 400) failed()
+    })
+    contents.once("render-process-gone", failed)
+    contents.once("preload-error", failed)
+    void win.loadURL(url).catch(failed)
+  } else void win.loadURL(url)
 
   return { win, contents, url }
 }
@@ -365,11 +419,12 @@ function signIn(root: string, adapter: string) {
 
   const cancel = () => {
     login.resolve(undefined)
-    app.quit()
+
+    if (account.status !== "locked") app.quit()
   }
 
-  win.once("closed", cancel)
   win.once("closed", () => ipcMain.removeHandler("desktop-tabs-account"))
+  win.once("closed", cancel)
 
   ipcMain.handle("desktop-tabs-account", async (event, action, input) => {
     if (
@@ -382,7 +437,7 @@ function signIn(root: string, adapter: string) {
 
     await enroll(root, adapter, input, () => !win.isDestroyed() && !enrollment(root, adapter))
 
-    // Keep the form pending through attachment. The workspace takes over before the last window closes.
+    // Full keeps the form pending through attachment. Lite dismisses it immediately after publication.
     login.resolve(() => {
       win.off("closed", cancel)
       win.destroy()
@@ -402,18 +457,21 @@ export async function enroll(root: string, adapter: string, input: unknown, curr
   if (account.status !== "open" || Option.isNone(credentials)) throw new Error("MANAGED_SIGN_IN_FAILED")
 
   // Never return network errors, Keychain diagnostics or schema input to the dialog.
-  return saveEnrollment(root, adapter, () => signInEmployee(root, adapter, credentials.value), current).catch(
-    (error) => {
-      const key = authenticationMessage(error instanceof Error ? error : undefined)
-      throw new Error("MANAGED_SIGN_IN_FAILED " + key)
-    },
-  )
+  return saveEnrollment(
+    root,
+    adapter,
+    (assertPending) => signInEmployee(root, adapter, credentials.value, assertPending),
+    current,
+  ).catch((error) => {
+    const key = authenticationMessage(error instanceof Error ? error : undefined)
+    throw new Error("MANAGED_SIGN_IN_FAILED " + key)
+  })
 }
 
 async function saveEnrollment(
   root: string,
   adapter: string,
-  authenticate: () => Promise<string>,
+  authenticate: (assertPending: () => void) => Promise<string>,
   current: () => boolean,
 ) {
   signInLog(root, "begin")
@@ -453,7 +511,12 @@ async function saveEnrollment(
     })
 }
 
-async function signInEmployee(root: string, adapter: string, user: { username: string; password: string }) {
+async function signInEmployee(
+  root: string,
+  adapter: string,
+  user: { username: string; password: string },
+  assertPending: () => void,
+) {
   signInLog(root, "sso")
 
   const response = await request("https://sso.thape.com.cn/users/sign_in", {
@@ -479,10 +542,10 @@ async function signInEmployee(root: string, adapter: string, user: { username: s
 
   if (Option.isNone(data)) throw new DesktopAuthError("invalid")
 
-  return verifyEmployee(root, adapter, data.value.jwt_token.trim())
+  return verifyEmployee(root, adapter, data.value.jwt_token.trim(), assertPending)
 }
 
-async function verifyEmployee(root: string, adapter: string, token: string) {
+async function verifyEmployee(root: string, adapter: string, token: string, assertPending: () => void) {
   signInLog(root, "employee")
 
   const employee = await desktopEmployee(token, async (url, init) => {
@@ -492,6 +555,7 @@ async function verifyEmployee(root: string, adapter: string, token: string) {
     return result
   })
 
+  assertPending()
   signInLog(root, "profile")
 
   if (app.isPackaged) {
@@ -501,7 +565,14 @@ async function verifyEmployee(root: string, adapter: string, token: string) {
       throw new DesktopAuthError("mismatch")
   }
 
-  await bindEmployee(root, adapter, employee.subject, request, app.isPackaged ? "interactive" : "development")
+  await bindEmployee(
+    root,
+    adapter,
+    employee.subject,
+    request,
+    app.isPackaged ? "interactive" : "development",
+    assertPending,
+  )
 
   return token
 }

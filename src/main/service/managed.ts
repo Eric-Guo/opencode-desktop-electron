@@ -18,6 +18,7 @@ import { desktopStartupBundle } from "@opencode/app/i18n/desktop-native"
 import {
   CredentialStoreError,
   credential,
+  desktopOwner,
   instancePassword,
   logoutEnrollment,
   serviceConfig,
@@ -35,6 +36,7 @@ import { Option, Predicate, Schema } from "effect"
 import { spawnServiceContender } from "../../../../client/src/service-contender"
 import { ownerAlive } from "../../../../client/src/service-provenance"
 import { Flock } from "../../../../util/src/flock"
+import { legacyAccountPath } from "../lifecycle/upgrade"
 import { signInLog, writeDiagnostic } from "../lifecycle/sign-in-log"
 import { sigmaService } from "../../shared/sigma.mjs"
 import { accountDesktop, accountProfile } from "./account-profile"
@@ -44,8 +46,9 @@ import { windowsLaunch } from "./windows-launch"
 import { managedProxy } from "./managed-proxy"
 import { managedRuntime, type Runtime } from "./managed-runtime"
 
+export { accountDesktop }
+
 export { WithdrawalError } from "@opencode/thape/managed"
-export { accountDesktop } from "./account-profile"
 
 const diagnosticCodes = new Set([
   "ABORT_ERR",
@@ -86,12 +89,6 @@ export function verificationDetails(cause?: unknown) {
 }
 
 export class LegacyServiceActiveError extends Error {}
-
-export class AccountRequired extends DesktopAuthError {
-  constructor() {
-    super("rejected")
-  }
-}
 
 export function authenticationMessage(error?: Error) {
   if (error instanceof DesktopAuthError) return `desktop.auth.${error.reason}` as const
@@ -249,6 +246,10 @@ export async function checkPreviousService(root: string, home: string) {
   }
 }
 
+// Only selection can request the account host. A rejected credential or
+// unavailable owner later in attach must never fall back to sign-in.
+export class AccountRequired extends Error {}
+
 export async function attach(
   root: string,
   directory: string,
@@ -256,14 +257,25 @@ export async function attach(
 ) {
   const build = staged(directory)
 
-  if (
-    build.packaged &&
-    (existsSync(path.join(root, "../.thape-sso-bearer-api-key")) || !lstatSync(root, { throwIfNoEntry: false }))
-  )
-    throw new AccountRequired()
   const profile = accountProfile(root, build.adapter.path, build.packaged)
 
-  if (!profile) throw build.packaged ? new AccountRequired() : new DesktopAuthError("rejected")
+  if (build.packaged && (legacyAccountPath(path.dirname(root), build.adapter.path) || !profile)) {
+    // Logout retains the binding. Check retained metadata before handing
+    // either an empty profile or a legacy account to the account host.
+    const file = path.join(root, "owner")
+    const seal = lstatSync(path.join(root, "legacy-closed"), { throwIfNoEntry: false })
+
+    if (seal && (!seal.isFile() || seal.nlink !== 1 || seal.size !== 0)) throw new Error("Invalid logout seal")
+
+    if (!profile && lstatSync(file, { throwIfNoEntry: false })) desktopOwner(file)
+
+    if (lstatSync(path.join(root, "config/opencode/service-eric_dev.json"), { throwIfNoEntry: false }))
+      serviceConfig(root)
+
+    throw new AccountRequired()
+  }
+
+  if (!profile) throw new DesktopAuthError("rejected")
   const owner = profile.owner
   const token = credential(build.adapter.path, "read", owner.id)
 

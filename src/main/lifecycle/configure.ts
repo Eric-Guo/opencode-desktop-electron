@@ -7,7 +7,8 @@ import { app } from "electron"
 import { workspaceRoot } from "@opencode/thape/managed"
 import { sigmaVersion } from "../../shared/sigma.mjs"
 import { debugBuild, memoryLogInterval } from "@opencode/gui-plugins/debug/options"
-import { APP_ID, APP_NAME, APP_USER_MODEL_ID, CHANNEL } from "../constants"
+import { APP_ID, APP_NAME, APP_USER_MODEL_ID, CHANNEL, liteEnrollment } from "../constants"
+import { enrollmentExit } from "./account-machine"
 import { accountDesktop } from "../service/account-profile"
 import { debuggingSwitches } from "../diagnostics/options"
 import { applySmoothScrolling } from "../native/smooth-scrolling"
@@ -23,7 +24,7 @@ export function configureApplication() {
   const base = path.join(app.getPath("appData"), APP_ID)
   const managed = app.isPackaged && import.meta.env.OPENCODE_SIGMA_MANAGED
   const root = path.join(managed ? accountDesktop(base) : base, "managed")
-  const desktop = managed ? path.dirname(workspaceRoot(root)) : base
+
   if (managed) {
     if (testOnboarding || CHANNEL !== "dev" || !import.meta.env.OPENCODE_DESKTOP_EXTENSION)
       throw new Error("Invalid SigmaAgents desktop build")
@@ -82,9 +83,25 @@ export function configureApplication() {
 
   const testRoot = createTestRoot()
   const customUserData = debugBuild(build) && !testRoot ? process.env.OPENCODE_DESKTOP_USER_DATA : undefined
-  app.setPath("userData", customUserData ?? (testRoot ? path.join(testRoot, "desktop") : desktop))
 
-  if (desktop !== base) app.setPath("sessionData", desktop)
+  // A first login after reset can switch workspaces while the credential is
+  // still pending. Lock the stable base before selecting the Chromium profile
+  // so a second host cannot recover the live writer's pending record.
+  app.setPath("userData", customUserData ?? (testRoot ? path.join(testRoot, "desktop") : base))
+
+  if (!app.requestSingleInstanceLock()) {
+    if (liteEnrollment(process.argv)) app.exit(enrollmentExit.busy)
+    else app.quit()
+
+    return false
+  }
+
+  const desktop = managed ? path.dirname(workspaceRoot(root)) : base
+
+  if (desktop !== base) {
+    app.setPath("userData", desktop)
+    app.setPath("sessionData", desktop)
+  }
 
   if (customUserData) {
     app.setPath("sessionData", path.join(customUserData, "session"))
@@ -104,14 +121,6 @@ export function configureApplication() {
 
   // V8 bytecode for the main bundle survives between launches, like the renderer's code cache.
   enableCompileCache(path.join(app.getPath("userData"), "compile-cache"))
-}
-
-export function acquireApplicationLock() {
-  if (!app.requestSingleInstanceLock()) {
-    app.quit()
-
-    return false
-  }
 
   return true
 }

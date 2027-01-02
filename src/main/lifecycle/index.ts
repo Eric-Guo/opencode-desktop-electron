@@ -3,6 +3,7 @@ export * as ApplicationLifecycle from "./index"
 import { app, BrowserWindow } from "electron"
 import type { Event } from "electron"
 import { Context, Effect, Layer } from "effect"
+import { liteEnrollment } from "../constants"
 import { DeepLinks } from "../deep-links"
 import { jumpList, jumpTask } from "../native/jump-list"
 import { deepLinkArguments, takeLaunchLinks } from "./launch-links"
@@ -128,6 +129,7 @@ const runtime = Layer.effect(
     const quit = () => driver.dispatch({ type: "exit.requested", mode: "quit" })
 
     const secondInstance = (_event: Event, argv: string[]) => {
+      if (liteEnrollment(argv)) return
       const task = process.platform === "win32" ? jumpTask(argv) : undefined
 
       if (task === "new-window") {

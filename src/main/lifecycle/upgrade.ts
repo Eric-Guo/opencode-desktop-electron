@@ -58,13 +58,18 @@ export function upgradeEligible(root: string) {
   return readdirSync(cli, { withFileTypes: true }).some((entry) => entry.isFile() && stage.test(entry.name))
 }
 
-function previous(desktop: string, adapter: string) {
+// The launcher checks the path without reading a credential. Only the
+// account host may evaluate migration eligibility and read the old login.
+export function legacyAccountPath(desktop: string, adapter: string) {
   const file = legacyBearer(desktop)
-  const stat = lstatSync(file)
+  const stat = lstatSync(file, { throwIfNoEntry: false })
+
+  if (!stat) return
 
   if (
     !stat.isFile() ||
     stat.nlink !== 1 ||
+    stat.size < 2 ||
     stat.size > 8193 ||
     realpathSync.native(file) !== file ||
     (process.platform === "win32"
@@ -72,6 +77,14 @@ function previous(desktop: string, adapter: string) {
       : stat.uid !== process.getuid?.() || (stat.mode & 0o077) !== 0)
   )
     throw new DesktopAuthError("mismatch")
+
+  return file
+}
+
+function previous(desktop: string, adapter: string) {
+  const file = legacyAccountPath(desktop, adapter)
+
+  if (!file) throw new DesktopAuthError("mismatch")
   const token = readFileSync(file, "utf8")
 
   if (!/^[!-~]{1,8192}\n$/.test(token)) throw new DesktopAuthError("mismatch")
@@ -148,9 +161,13 @@ export async function upgradeEmployee(
     })
 
     if (subject) {
-      await bindEmployee(root, adapter, subject, request, "rollback")
+      const assertCurrent = () => {
+        if (!current() || !owner.current() || previous(desktop, adapter) !== token)
+          throw new DesktopAuthError("mismatch")
+      }
 
-      if (!current() || !owner.current() || previous(desktop, adapter) !== token) throw new DesktopAuthError("mismatch")
+      await bindEmployee(root, adapter, subject, request, "rollback", assertCurrent)
+      assertCurrent()
       finishUpgrade(root)
 
       return
@@ -163,7 +180,7 @@ export async function upgradeEmployee(
   await replaceEnrollment(
     root,
     adapter,
-    async () => {
+    async (assertPending) => {
       if (!eligible()) throw new DesktopAuthError("invalid")
       signInLog(root, "legacy-employee")
 
@@ -177,7 +194,7 @@ export async function upgradeEmployee(
       })
 
       if (!current() || !eligible() || previous(desktop, adapter) !== token) throw new DesktopAuthError("mismatch")
-      await bindEmployee(root, adapter, subject, request, "upgrade")
+      await bindEmployee(root, adapter, subject, request, "upgrade", assertPending)
 
       return token
     },
@@ -217,7 +234,9 @@ export async function bindEmployee(
   subject: string,
   request: Request,
   mode: "upgrade" | "interactive" | "development" | "rollback",
+  assertCurrent: () => void,
 ) {
+  assertCurrent()
   const file = profile(root, adapter)
   checkInterruptedOwner(root, subject)
   const owner = existsSync(file) ? desktopOwner(file) : undefined
@@ -237,41 +256,63 @@ export async function bindEmployee(
       signInLog(root, "legacy-expired")
     })
 
+    assertCurrent()
+
     if (prior && prior.subject !== subject) {
       signInLog(root, "legacy-mismatch")
       throw new DesktopAuthError("mismatch")
     }
   }
 
-  if (!owner) {
-    const workspace = employeeWorkspace(root, subject)
-    if (workspace) {
-      const dir = path.resolve(root, "../..", workspace, "managed")
-      if (!existsSync(dir)) {
-        mkdirSync(path.dirname(dir), { mode: 0o700 })
-        if (process.platform !== "win32") mkdirSync(dir, { mode: 0o700 })
-        publishMetadata(dir, profile(dir, adapter), { subject, scope: randomUUID() })
-      }
-    }
-    publishMetadata(root, file, { subject, scope: randomUUID(), upgrading: mode === "upgrade", workspace })
-  }
+  // Finish the last asynchronous step before creating any binding metadata.
   signInLog(root, "configuration")
   const config = path.join(root, "config/opencode/service-eric_dev.json")
+  const port = existsSync(config) ? undefined : await selectPort()
+  assertCurrent()
 
-  if (!existsSync(config)) {
+  if (!owner) {
+    const workspace = employeeWorkspace(root, subject)
+
+    if (workspace) {
+      const dir = path.resolve(root, "../..", workspace, "managed")
+
+      if (!existsSync(dir)) {
+        assertCurrent()
+        mkdirSync(path.dirname(dir), { mode: 0o700 })
+
+        if (process.platform !== "win32") mkdirSync(dir, { mode: 0o700 })
+        publishMetadata(dir, profile(dir, adapter), { subject, scope: randomUUID() }, assertCurrent)
+      }
+    }
+
+    publishMetadata(
+      root,
+      file,
+      { subject, scope: randomUUID(), upgrading: mode === "upgrade", workspace },
+      assertCurrent,
+    )
+  }
+
+  if (port !== undefined) {
+    assertCurrent()
     mkdirSync(path.dirname(config), { recursive: true, mode: 0o700 })
-    const socket = createServer()
-    await new Promise<void>((resolve, reject) => socket.once("error", reject).listen(0, "127.0.0.1", resolve))
-    const address = socket.address()
-    socket.close()
-
-    if (!address || Predicate.isString(address)) throw new Error("Missing managed port")
-    publishMetadata(root, config, { port: address.port })
+    publishMetadata(root, config, { port }, assertCurrent)
   }
 
   if (desktopOwner(file).subject !== subject) throw new DesktopAuthError("mismatch")
   serviceConfig(root)
   signInLog(root, "credential-store")
+}
+
+async function selectPort() {
+  const socket = createServer()
+  await new Promise<void>((resolve, reject) => socket.once("error", reject).listen(0, "127.0.0.1", resolve))
+  const address = socket.address()
+  socket.close()
+
+  if (!address || Predicate.isString(address)) throw new Error("Missing managed port")
+
+  return address.port
 }
 
 // A hard link publishes a flushed file without replacing a concurrent owner's binding.
@@ -280,11 +321,13 @@ function publishMetadata(
   root: string,
   file: string,
   value: ReturnType<typeof desktopOwner> | ReturnType<typeof serviceConfig>,
+  assertCurrent: () => void,
 ) {
   const staging = path.join(root, "metadata-" + randomUUID())
 
   try {
     writeFileSync(staging, JSON.stringify(value), { mode: 0o600, flag: "wx", flush: true })
+    assertCurrent()
     linkSync(staging, file)
   } finally {
     rmSync(staging, { force: true })

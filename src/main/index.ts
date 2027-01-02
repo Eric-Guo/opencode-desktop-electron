@@ -12,7 +12,9 @@ if (process.env.OPENCODE_SSH_ASKPASS_PORT) {
 
 const { app } = await import("electron")
 
-const { acquireApplicationLock, configureApplication } = await import("./lifecycle/configure")
+const { configureApplication } = await import("./lifecycle/configure")
+
+const { liteEnrollment } = await import("./constants")
 
 const { captureLaunchLinks } = await import("./lifecycle/launch-links")
 
@@ -32,10 +34,9 @@ const { registerRendererScheme } = await import("./windows/scheme")
 // precede ready; the window is created the moment ready fires; everything else is imported after.
 // Keep the first-login candidate local while configureApplication scrubs THAPE_*.
 let bearer = app.isPackaged && import.meta.env.OPENCODE_SIGMA_MANAGED ? process.env.THAPE_SSO_BEARER_API_KEY : undefined
-configureApplication()
 
-if (acquireApplicationLock()) {
-  captureLaunchLinks()
+if (configureApplication()) {
+  if (!liteEnrollment(process.argv)) captureLaunchLinks()
   registerRendererScheme()
   // Window first, then the bundle: starting the import before ready delays ready itself, because the
   // module graph evaluates on the same thread Chromium needs to finish initialising.
@@ -45,19 +46,13 @@ if (acquireApplicationLock()) {
     let dismiss: (() => void) | undefined
 
     if (process.env.SIGMA_LITE_ROOT !== undefined) {
-      const { prepareManaged, startupFailed } = await import("./lifecycle/employee")
+      const { prepareManaged } = await import("./lifecycle/employee")
 
       const root = process.env.SIGMA_LITE_ROOT
 
       const startup = prepareManaged(root, bearer)
       bearer = undefined
-      const ready = await startup.catch(async (error) => {
-        try {
-          await startupFailed(root, error instanceof Error ? error : undefined)
-        } finally {
-          app.exit(78)
-        }
-      })
+      const ready = await startup
 
       if (!ready) return
       dismiss = ready.dismiss

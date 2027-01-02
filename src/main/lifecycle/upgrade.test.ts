@@ -12,7 +12,14 @@ import {
 import { homedir, tmpdir } from "node:os"
 import path from "node:path"
 import { createHash, randomUUID } from "node:crypto"
-import { credential, enrollment, logoutEnrollment, recoverPending, workspaceRoot } from "@opencode/thape/managed"
+import {
+  credential,
+  enrollment,
+  logoutEnrollment,
+  recoverPending,
+  replaceEnrollment,
+  workspaceRoot,
+} from "@opencode/thape/managed"
 import { accountProfile } from "../service/account-profile"
 import { bindEmployee, legacyBearer, upgradeEligible, upgradeEmployee } from "./upgrade"
 
@@ -119,6 +126,36 @@ fi
     },
   }
 }
+
+test.skipIf(process.platform !== "darwin")(
+  "logout during legacy lookup or port selection prevents first binding without erasing drafts",
+  async () => {
+    for (const stage of ["legacy", "port"]) {
+      using f = profileFixture()
+
+      if (stage === "port") rmSync(f.file)
+
+      const attempt = replaceEnrollment(
+        f.root,
+        f.adapter,
+        async (assertPending) => {
+          await bindEmployee(f.root, f.adapter, f.subject, f.request, "interactive", assertPending)
+
+          return "fixture"
+        },
+        () => true,
+        () => {},
+      )
+
+      logoutEnrollment(f.root, f.adapter, undefined, true)
+      await expect(attempt).rejects.toThrow("Sign-in ended")
+      expect(existsSync(path.join(f.root, "owner"))).toBe(false)
+      expect(existsSync(path.join(f.root, "config"))).toBe(false)
+      expect(existsSync(path.join(f.root, "legacy-closed"))).toBe(true)
+      expect(await Bun.file(path.join(f.desktop, "drafts.sqlite")).text()).toBe("draft")
+    }
+  },
+)
 
 test.skipIf(process.platform !== "darwin")(
   "incomplete service metadata cannot consume the original login",
@@ -285,6 +322,7 @@ test.skipIf(process.platform !== "darwin")(
     const workspaces = new Map<string, string>()
     const lite = new Map<string, string>()
     const adapter = "/usr/bin/true"
+
     try {
       for (const [dir, subject] of [
         [original, "A"],
@@ -294,22 +332,27 @@ test.skipIf(process.platform !== "darwin")(
         writeFileSync(path.join(dir, "owner"), JSON.stringify({ subject, scope: randomUUID() }))
         workspaces.set(subject, dir)
       }
+
       mkdirSync(path.join(legacy, "home"))
+
       for (const subject of ["A", "B", "A", "B", "C", "D", "B", "D", "C"]) {
         mkdirSync(root, { recursive: true, mode: 0o700 })
         expect(workspaceRoot(root)).toBe(root)
-        await bindEmployee(root, adapter, subject, fetch, "interactive")
+        await bindEmployee(root, adapter, subject, fetch, "interactive", () => {})
         const selected = workspaceRoot(root)
         expect(selected).not.toBe(root)
+
         if (!workspaces.has(subject)) {
           expect([...workspaces.values()]).not.toContain(selected)
           workspaces.set(subject, selected)
         }
+
         expect(selected).toBe(workspaces.get(subject)!)
         writeFileSync(path.join(root, "enrolled-" + randomUUID()), "")
         const profile = accountProfile(root, adapter, true)!
         const home = subject === "A" ? homedir() : path.join(selected, "home")
         expect(profile.owner.database).toBe(path.join(home, ".local/share/opencode/opencode-eric_dev.db"))
+
         if (!lite.has(subject)) lite.set(subject, profile.liteHome)
         expect(profile.liteHome).toBe(lite.get(subject)!)
         expect(path.dirname(profile.liteHome)).toBe(selected)
